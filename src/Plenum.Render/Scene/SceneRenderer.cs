@@ -5,6 +5,7 @@ using Plenum.Render.Camera;
 using Plenum.Render.Gl;
 using Plenum.Render.Lighting;
 using Plenum.Render.Meshes;
+using Plenum.Render.Import;
 using Plenum.Render.Passes;
 using Plenum.Render.Shaders;
 using Plenum.Simulation.Particles;
@@ -23,6 +24,7 @@ public sealed class SceneRenderer : IDisposable
     private readonly ShaderProgram _skyShader;
     private readonly ShaderProgram _glassShader;
     private readonly ShaderProgram _litShader;
+    private readonly ShaderProgram _modelShader;
     private readonly BloomPass _bloomPass;
     private readonly CompositePass _compositePass;
     private readonly ParticlePass _particlePass;
@@ -30,6 +32,7 @@ public sealed class SceneRenderer : IDisposable
 
     private GpuMesh? _glassMesh;
     private GpuMesh? _baseMesh;
+    private RenderScene? _scene;
     private SceneTarget? _sceneTarget;
     private BloomChain? _bloomChain;
     private VesselSpec _vessel = new();
@@ -41,6 +44,7 @@ public sealed class SceneRenderer : IDisposable
         _skyShader = new ShaderProgram("fullscreen.vs", "sky.fs");
         _glassShader = new ShaderProgram("glass.vs", "glass.fs");
         _litShader = new ShaderProgram("lit.vs", "lit.fs");
+        _modelShader = new ShaderProgram("model_lit.vs", "model_lit.fs");
         _fullscreenVao = Rlgl.LoadVertexArray();
         _bloomPass = new BloomPass(_fullscreenVao);
         _compositePass = new CompositePass(_fullscreenVao);
@@ -50,6 +54,15 @@ public sealed class SceneRenderer : IDisposable
     public RenderSettings Settings => _settings;
 
     public VesselSpec Vessel => _vessel;
+
+    public RenderScene? Scene => _scene;
+
+    /// <summary>Sets the interior model scene. Ownership stays with the caller.</summary>
+    public void SetScene(RenderScene? scene)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _scene = scene;
+    }
 
     public void SetVessel(VesselSpec vessel)
     {
@@ -99,12 +112,15 @@ public sealed class SceneRenderer : IDisposable
         DrawSky(camera, width, height);
 
         Matrix4x4 model = pose.ToMatrix();
+        float time = (float)Raylib.GetTime();
         DrawOpaqueBase(camera, model);
+        DrawModels(camera, model, transparentPass: false, time);
         DrawGlass(camera, model, backFaces: true);
+        DrawModels(camera, model, transparentPass: true, time);
 
         if (particles is not null && _settings.ShowParticles)
         {
-            _particlePass.Draw(particles, camera, (float)Raylib.GetTime(), _settings);
+            _particlePass.Draw(particles, camera, time, _settings);
         }
 
         DrawGlass(camera, model, backFaces: false);
@@ -137,6 +153,7 @@ public sealed class SceneRenderer : IDisposable
         _skyShader.Dispose();
         _glassShader.Dispose();
         _litShader.Dispose();
+        _modelShader.Dispose();
         Rlgl.UnloadVertexArray(_fullscreenVao);
     }
 
@@ -195,6 +212,78 @@ public sealed class SceneRenderer : IDisposable
         _litShader.Use();
 
         _baseMesh.Draw();
+    }
+
+    private void DrawModels(OrbitCamera camera, Matrix4x4 vesselMatrix, bool transparentPass, float time)
+    {
+        if (_scene is null || _scene.Nodes.Count == 0)
+        {
+            return;
+        }
+
+        if (transparentPass)
+        {
+            GlState.SetDepthTest(true);
+            GlState.SetDepthMask(false);
+            GlState.SetCullEnabled(false);
+            GlState.SetBlendEnabled(true);
+            GlState.SetBlendFactors(GlState.BlendSrcAlpha, GlState.BlendOneMinusSrcAlpha, GlState.BlendFuncAdd);
+        }
+        else
+        {
+            GlState.SetDepthTest(true);
+            GlState.SetDepthMask(true);
+            GlState.SetCullEnabled(true);
+            GlState.SetCullFace(GlState.CullBack);
+            GlState.SetBlendEnabled(false);
+        }
+
+        SetCameraUniforms(_modelShader, camera);
+        _modelShader.Set("uAlbedo", 0);
+        _modelShader.Set("uShininess", 48f);
+
+        bool anyDrawn = false;
+        foreach (SceneNodeInstance node in _scene.Nodes)
+        {
+            Matrix4x4 world = node.LocalTransform * vesselMatrix;
+            float pulse = 1f;
+            if (node.Behavior.Type == Plenum.Core.Scene.NodeBehaviorType.EmissivePulse)
+            {
+                pulse = 0.70f + 0.30f * MathF.Sin(time * 2.4f);
+            }
+
+            foreach (ModelSubMesh part in node.Model.Parts)
+            {
+                ModelMaterial material = part.Material;
+                if (material.IsTransparent != transparentPass)
+                {
+                    continue;
+                }
+
+                _modelShader.Set("uModel", world);
+                _modelShader.Set("uBaseColor", new Vector3(material.BaseColor.X, material.BaseColor.Y, material.BaseColor.Z));
+                _modelShader.Set("uEmissive", material.Emissive * pulse);
+                _modelShader.Set("uAlpha", material.BaseColor.W);
+                _modelShader.Set("uSpecularStrength", 0.30f);
+                _modelShader.Set("uHasTexture", material.HasAlbedoTexture ? 1f : 0f);
+
+                if (material.HasAlbedoTexture)
+                {
+                    GlState.ActiveTextureSlot(0);
+                    GlState.BindTexture(material.AlbedoTexture);
+                }
+
+                _modelShader.Use();
+                part.Mesh.Draw();
+                anyDrawn = true;
+            }
+        }
+
+        if (anyDrawn)
+        {
+            GlState.ActiveTextureSlot(0);
+            GlState.UnbindTexture();
+        }
     }
 
     private void DrawGlass(OrbitCamera camera, Matrix4x4 model, bool backFaces)
