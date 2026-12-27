@@ -8,6 +8,7 @@ public static class SimulationPresets
     public static SimulationPreset Calm { get; } = new(
         "calm",
         "Calm",
+        "Gentle drift, low gravity and turbulence",
         new SimulationConfig
         {
             Gravity = 0.25f,
@@ -26,11 +27,13 @@ public static class SimulationPresets
     public static SimulationPreset Snowfall { get; } = new(
         "snowfall",
         "Snowfall",
+        "Balanced falling snow (default)",
         new SimulationConfig());
 
     public static SimulationPreset Blizzard { get; } = new(
         "blizzard",
         "Blizzard",
+        "Fast, turbulent, bouncy snow",
         new SimulationConfig
         {
             Gravity = 0.55f,
@@ -51,6 +54,7 @@ public static class SimulationPresets
     public static SimulationPreset Vortex { get; } = new(
         "vortex",
         "Vortex",
+        "Strong swirl and fluid spin",
         new SimulationConfig
         {
             Gravity = 0.30f,

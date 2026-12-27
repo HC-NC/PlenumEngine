@@ -7,9 +7,9 @@ using Plenum.Simulation.Vessel;
 namespace Plenum.Simulation.Solver;
 
 /// <summary>
-/// Resolves a particle against the moving glass sphere and, for domes, the floor plane.
-/// Collision work is performed in vessel-local space so the sphere is static there;
-/// the wall velocity is v_vessel + omega x r.
+/// Resolves a particle against the moving glass sphere, the dome floor plane, and imported model
+/// meshes. Collision work is performed in vessel-local space so the vessel and models are static
+/// there; the wall velocity is v_vessel + omega x r.
 /// </summary>
 public static class BoundaryCollider
 {
@@ -18,10 +18,12 @@ public static class BoundaryCollider
     public static void Resolve(
         ref Vector3 worldPosition,
         ref Vector3 worldVelocity,
+        Vector3 previousWorldPosition,
         VesselSpec vessel,
         in VesselPose pose,
         Vector3 vesselVelocity,
         Vector3 angularVelocity,
+        MeshCollisionScene? meshScene,
         in SimulationConfig config)
     {
         Quaternion inverseRotation = Quaternion.Conjugate(pose.Rotation);
@@ -32,6 +34,18 @@ public static class BoundaryCollider
 
         Vector3 wallVelocity = localVesselVelocity + Vector3.Cross(localAngularVelocity, localPosition);
         Vector3 relativeVelocity = localAbsoluteVelocity - wallVelocity;
+
+        if (meshScene is not null && config.EnableModelCollision)
+        {
+            Vector3 localPrevious = pose.WorldToLocal(previousWorldPosition);
+            if (meshScene.Resolve(localPrevious, ref localPosition, ref relativeVelocity, config))
+            {
+                // Re-express the absolute velocity relative to the wall velocity at the pushed position.
+                Vector3 newWallVelocity = localVesselVelocity + Vector3.Cross(localAngularVelocity, localPosition);
+                Vector3 localAbsoluteVelocityAfterContact = relativeVelocity + wallVelocity;
+                relativeVelocity = localAbsoluteVelocityAfterContact - newWallVelocity;
+            }
+        }
 
         float wallRadius = MathF.Max(1e-4f, vessel.Radius - config.ParticleRadius);
         bool hasFloor = vessel.Type == VesselType.DomeWithBase;

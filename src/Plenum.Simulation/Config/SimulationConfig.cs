@@ -36,6 +36,13 @@ public sealed record SimulationConfig
 
     public float FloorFriction { get; init; } = 0.30f;
 
+    /// <summary>When true, particles collide with imported model meshes supplied to the simulation.</summary>
+    public bool EnableModelCollision { get; init; } = true;
+
+    public float ModelRestitution { get; init; } = 0.15f;
+
+    public float ModelFriction { get; init; } = 0.35f;
+
     public float FixedTimeStep { get; init; } = 1f / 120f;
 
     public int MaxSubsteps { get; init; } = 4;
@@ -49,6 +56,12 @@ public sealed record SimulationConfig
             throw new SimulationConfigException($"ParticleCount must be within [{MinParticleCount}, {MaxParticleCount}] (was {ParticleCount}).");
         }
 
+        ValidateParameters();
+    }
+
+    /// <summary>Validates every parameter except the public particle-count range (used by test-sized fields).</summary>
+    internal void ValidateParameters()
+    {
         if (Gravity < 0f || !float.IsFinite(Gravity))
         {
             throw new SimulationConfigException($"Gravity must be finite and non-negative (was {Gravity}).");
@@ -70,6 +83,8 @@ public sealed record SimulationConfig
         RequireRange(WallFriction, 0f, 1f, nameof(WallFriction));
         RequireRange(FloorRestitution, 0f, 1f, nameof(FloorRestitution));
         RequireRange(FloorFriction, 0f, 1f, nameof(FloorFriction));
+        RequireRange(ModelRestitution, 0f, 1f, nameof(ModelRestitution));
+        RequireRange(ModelFriction, 0f, 1f, nameof(ModelFriction));
 
         if (!float.IsFinite(FixedTimeStep) || FixedTimeStep < 1f / 480f || FixedTimeStep > 1f / 30f)
         {
@@ -108,6 +123,9 @@ public sealed record SimulationConfig
             WallFriction = ClampFinite(WallFriction, 0f, 1f, d.WallFriction),
             FloorRestitution = ClampFinite(FloorRestitution, 0f, 1f, d.FloorRestitution),
             FloorFriction = ClampFinite(FloorFriction, 0f, 1f, d.FloorFriction),
+            EnableModelCollision = EnableModelCollision,
+            ModelRestitution = ClampFinite(ModelRestitution, 0f, 1f, d.ModelRestitution),
+            ModelFriction = ClampFinite(ModelFriction, 0f, 1f, d.ModelFriction),
             FixedTimeStep = ClampFinite(FixedTimeStep, 1f / 480f, 1f / 30f, d.FixedTimeStep),
             MaxSubsteps = Math.Clamp(MaxSubsteps, 1, 8),
             Rig = (Rig ?? new RigConfig()).Clamp(),

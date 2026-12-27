@@ -23,6 +23,15 @@ public readonly record struct Bounds3(Vector3 Min, Vector3 Max)
     /// <summary>Radius of the sphere centred at <see cref="Center"/> that encloses the box.</summary>
     public float BoundingRadius => Size.Length() * 0.5f;
 
+    public Bounds3 Inflate(float amount) =>
+        IsEmpty ? this : new Bounds3(Min - new Vector3(amount), Max + new Vector3(amount));
+
+    public bool Intersects(Bounds3 other) =>
+        !IsEmpty && !other.IsEmpty &&
+        Min.X <= other.Max.X && Max.X >= other.Min.X &&
+        Min.Y <= other.Max.Y && Max.Y >= other.Min.Y &&
+        Min.Z <= other.Max.Z && Max.Z >= other.Min.Z;
+
     public Bounds3 Encapsulate(Vector3 point)
     {
         if (IsEmpty)

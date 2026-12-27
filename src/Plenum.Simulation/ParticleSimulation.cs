@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using Plenum.Core.Geometry;
 using Plenum.Core.Vessel;
 using Plenum.Simulation.Config;
 using Plenum.Simulation.Noise;
@@ -16,19 +19,44 @@ public sealed class ParticleSimulation
 {
     private float _accumulator;
     private ParticleSolver _solver;
+    private MeshCollisionScene? _meshScene;
+    private readonly IReadOnlyList<IForceField>? _extraFields;
 
-    public ParticleSimulation(VesselSpec vessel, SimulationConfig config)
+    public ParticleSimulation(VesselSpec vessel, SimulationConfig config, IReadOnlyList<IForceField>? extraFields = null)
+        : this(vessel, config, extraFields, validate: true)
+    {
+    }
+
+    /// <summary>Test constructor that accepts particle counts below the public minimum.</summary>
+    internal ParticleSimulation(VesselSpec vessel, SimulationConfig config, bool testSizedField)
+        : this(vessel, config, null, validate: !testSizedField)
+    {
+    }
+
+    private ParticleSimulation(
+        VesselSpec vessel,
+        SimulationConfig config,
+        IReadOnlyList<IForceField>? extraFields,
+        bool validate)
     {
         ArgumentNullException.ThrowIfNull(vessel);
         vessel.Validate();
 
         Vessel = vessel;
         Rig = new VesselRig(vessel);
+        _extraFields = extraFields;
         Config = null!;
         Field = null!;
         Noise = null!;
         _solver = null!;
-        Reset(config);
+        if (validate)
+        {
+            Reset(config);
+        }
+        else
+        {
+            ResetForTests(config);
+        }
     }
 
     public VesselSpec Vessel { get; }
@@ -43,7 +71,23 @@ public sealed class ParticleSimulation
 
     public float SimulationTime { get; private set; }
 
+    /// <summary>CPU milliseconds spent inside the solver during the last <see cref="Advance"/> call.</summary>
+    public float LastStepMilliseconds { get; private set; }
+
+    /// <summary>Number of fixed substeps executed during the last <see cref="Advance"/> call.</summary>
+    public int LastSubsteps { get; private set; }
+
     public ParticleSnapshot Snapshot => new(Field, Rig.Pose, Vessel);
+
+    /// <summary>
+    /// Sets the vessel-local collision geometry for imported models (already transformed into vessel space).
+    /// Call after construction; <see cref="Reset"/> preserves it.
+    /// </summary>
+    public void SetCollisionScene(IReadOnlyList<CollisionMesh>? meshes)
+    {
+        _meshScene = MeshCollisionScene.Create(meshes);
+        _solver?.SetCollisionScene(_meshScene);
+    }
 
     /// <summary>Rebuilds particles, curl field, and rig for the supplied configuration (clamped to valid ranges).</summary>
     public void Reset(SimulationConfig config)
@@ -52,15 +96,28 @@ public sealed class ParticleSimulation
 
         SimulationConfig clamped = config.Clamp();
         clamped.Validate();
+        ResetCore(clamped);
+    }
 
-        Config = clamped;
-        Field = new ParticleField(clamped.ParticleCount);
-        ParticleInitializer.Initialize(Field, clamped, Vessel);
-        Noise = new CurlNoiseField(clamped, Vessel);
-        _solver = new ParticleSolver(clamped, Vessel, Noise);
+    /// <summary>Test hook: resets without clamping the particle count to the public minimum.</summary>
+    internal void ResetForTests(SimulationConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ResetCore(config);
+    }
+
+    private void ResetCore(SimulationConfig config)
+    {
+        Config = config;
+        Field = new ParticleField(config.ParticleCount);
+        ParticleInitializer.Initialize(Field, config, Vessel);
+        Noise = new CurlNoiseField(config, Vessel);
+        _solver = new ParticleSolver(config, Vessel, Noise, _meshScene, _extraFields);
         Rig.Reset();
         SimulationTime = 0f;
         _accumulator = 0f;
+        LastStepMilliseconds = 0f;
+        LastSubsteps = 0;
         Noise.Rebuild(0f);
     }
 
@@ -85,6 +142,8 @@ public sealed class ParticleSimulation
 
         float h = Config.FixedTimeStep;
         int steps = 0;
+        long stepStart = 0;
+        double stepTicks = 0d;
         while (_accumulator >= h && steps < Config.MaxSubsteps)
         {
             if (steps == 0)
@@ -95,6 +154,7 @@ public sealed class ParticleSimulation
             Rig.Step(h, Config.Rig);
             SimulationTime += h;
 
+            stepStart = Stopwatch.GetTimestamp();
             _solver.Step(
                 Field,
                 Rig.Pose,
@@ -103,10 +163,14 @@ public sealed class ParticleSimulation
                 Rig.FluidLinearVelocity,
                 Rig.FluidAngularVelocity,
                 h);
+            stepTicks += Stopwatch.GetTimestamp() - stepStart;
 
             _accumulator -= h;
             steps++;
         }
+
+        LastStepMilliseconds = steps > 0 ? (float)(stepTicks * 1000d / Stopwatch.Frequency) : 0f;
+        LastSubsteps = steps;
 
         // Bound catch-up work: drop excess backlog after a long hitch instead of spiralling.
         if (_accumulator > h)

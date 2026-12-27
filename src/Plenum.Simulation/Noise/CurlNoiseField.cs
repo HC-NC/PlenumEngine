@@ -35,7 +35,7 @@ public sealed class CurlNoiseField
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(vessel);
-        config.Validate();
+        config.ValidateParameters();
         vessel.Validate();
 
         _resolution = config.NoiseGridResolution;

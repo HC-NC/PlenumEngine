@@ -86,6 +86,32 @@ public sealed class RenderScene : IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns vessel-local collision meshes for static nodes, ready to hand to the simulation.
+    /// Animated or unknown behaviors are not simulated and are skipped.
+    /// </summary>
+    public IReadOnlyList<Plenum.Core.Geometry.CollisionMesh> BuildCollisionMeshes()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var meshes = new List<Plenum.Core.Geometry.CollisionMesh>();
+        foreach (SceneNodeInstance node in _nodes)
+        {
+            if (node.Behavior.Type != NodeBehaviorType.Static)
+            {
+                continue;
+            }
+
+            if (node.Model.Collision.TriangleCount == 0)
+            {
+                continue;
+            }
+
+            meshes.Add(node.Model.Collision.Transformed(node.LocalTransform));
+        }
+
+        return meshes;
+    }
+
     public void AddNode(ImportedModel model, Matrix4x4 localTransform, NodeBehavior? behavior = null, string? name = null)
     {
         ArgumentNullException.ThrowIfNull(model);

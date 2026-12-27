@@ -22,7 +22,7 @@ public static class ParticleInitializer
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(vessel);
 
-        config.Validate();
+        config.ValidateParameters();
         vessel.Validate();
 
         float radius = vessel.Radius - config.ParticleRadius;

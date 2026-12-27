@@ -15,11 +15,13 @@ public sealed class ImportedModel : IDisposable
     public ImportedModel(
         string sourcePath,
         Bounds3 bounds,
+        CollisionMesh collision,
         List<ModelSubMesh> parts,
         List<Texture2D> textures)
     {
         SourcePath = sourcePath;
         Bounds = bounds;
+        Collision = collision;
         _parts = parts;
         _textures = textures;
     }
@@ -27,6 +29,9 @@ public sealed class ImportedModel : IDisposable
     public string SourcePath { get; }
 
     public Bounds3 Bounds { get; }
+
+    /// <summary>Model-local triangle soup used for particle collision.</summary>
+    public CollisionMesh Collision { get; }
 
     public IReadOnlyList<ModelSubMesh> Parts => _parts;
 

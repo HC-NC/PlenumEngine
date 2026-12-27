@@ -41,6 +41,8 @@ public static unsafe class ModelImporter
         var parts = new List<ModelSubMesh>();
         var textures = new List<Texture2D>();
         var textureCache = new Dictionary<uint, Texture2D>();
+        var collisionVertices = new List<Vector3>();
+        var collisionIndices = new List<int>();
         Bounds3 bounds = Bounds3.Empty;
 
         try
@@ -53,7 +55,7 @@ public static unsafe class ModelImporter
                     continue;
                 }
 
-                MeshData data = ExtractMesh(mesh, ref bounds);
+                MeshData data = ExtractMesh(mesh, ref bounds, collisionVertices, collisionIndices);
                 if (data.VertexCount == 0)
                 {
                     continue;
@@ -107,7 +109,8 @@ public static unsafe class ModelImporter
             throw new InvalidDataException($"Model '{Path.GetFileName(fullPath)}' contains no valid geometry.");
         }
 
-        return new ImportedModel(fullPath, bounds, parts, textures);
+        var collision = new CollisionMesh(collisionVertices.ToArray(), collisionIndices.ToArray());
+        return new ImportedModel(fullPath, bounds, collision, parts, textures);
     }
 
     private static ModelMaterial ReadMaterial(
@@ -177,7 +180,11 @@ public static unsafe class ModelImporter
         return copy;
     }
 
-    private static MeshData ExtractMesh(Mesh mesh, ref Bounds3 bounds)
+    private static MeshData ExtractMesh(
+        Mesh mesh,
+        ref Bounds3 bounds,
+        List<Vector3> collisionVertices,
+        List<int> collisionIndices)
     {
         int vertexCount = mesh.VertexCount;
         int triangleCount = mesh.TriangleCount;
@@ -218,7 +225,19 @@ public static unsafe class ModelImporter
             Vector3 p2 = ReadPosition(positions, i2);
             bounds = bounds.Encapsulate(p0).Encapsulate(p1).Encapsulate(p2);
 
-            Vector3 faceNormal = Vector3.Cross(p1 - p0, p2 - p0);
+            Vector3 rawFaceNormal = Vector3.Cross(p1 - p0, p2 - p0);
+            if (rawFaceNormal.LengthSquared() > 1e-16f)
+            {
+                int baseVertex = collisionVertices.Count;
+                collisionVertices.Add(p0);
+                collisionVertices.Add(p1);
+                collisionVertices.Add(p2);
+                collisionIndices.Add(baseVertex);
+                collisionIndices.Add(baseVertex + 1);
+                collisionIndices.Add(baseVertex + 2);
+            }
+
+            Vector3 faceNormal = rawFaceNormal;
             if (!TryNormalize(faceNormal, out faceNormal))
             {
                 faceNormal = Vector3.UnitY;
