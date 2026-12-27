@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Threading.Tasks;
 using Plenum.App.Export;
 using Plenum.App.Input;
 using Plenum.App.Ui;
 using Plenum.App.Workflow;
+using Plenum.Core.Geometry;
 using Plenum.Core.Vessel;
 using Plenum.Render;
 using Plenum.Render.Camera;
@@ -31,6 +34,7 @@ public sealed class PlenumApplication
     private readonly ImmediateUi _ui = new();
     private readonly ControlPanel _controlPanel = new();
     private readonly PerformanceMetrics _performance = new();
+    private readonly LoadingOverlay _loadingOverlay = new();
 
     private OrbitCamera _camera = null!;
     private SceneRenderer _renderer = null!;
@@ -38,6 +42,9 @@ public sealed class PlenumApplication
     private ParticleSimulation _simulation = null!;
     private SimulationConfig _baseConfig = null!;
     private bool _exportRequested;
+    private Task<SignedDistanceField?>? _fieldBuildTask;
+    private BuildProgress? _fieldProgress;
+    private IReadOnlyList<CollisionMesh>? _fieldBuildMeshes;
 
     public void Run(string[] args)
     {
@@ -93,10 +100,74 @@ public sealed class PlenumApplication
         _simulation = new ParticleSimulation(session.Vessel, BuildConfig());
         _renderer.SetVessel(session.Vessel);
         _renderer.SetScene(session.RenderScene);
-        _simulation.SetCollisionScene(session.RenderScene?.BuildCollisionMeshes());
         _drag.Cancel();
         _ui.CancelInteractions();
         Raylib.SetWindowTitle($"Plenum - {session.DisplayName}");
+        BeginCollisionBuild(session);
+    }
+
+    private void BeginCollisionBuild(SceneSession session)
+    {
+        CancelCollisionBuild();
+        IReadOnlyList<CollisionMesh> meshes = session.RenderScene?.BuildCollisionMeshes() ?? Array.Empty<CollisionMesh>();
+        if (meshes.Count == 0)
+        {
+            _simulation.SetCollisionScene(null);
+            return;
+        }
+
+        var progress = new BuildProgress();
+        _fieldProgress = progress;
+        _fieldBuildMeshes = meshes;
+        _loadingOverlay.Begin("Building collision field...");
+        _fieldBuildTask = Task.Run(() => SignedDistanceField.Create(meshes, progress));
+    }
+
+    private void CancelCollisionBuild()
+    {
+        _fieldBuildTask = null;
+        _fieldProgress = null;
+        _fieldBuildMeshes = null;
+        _loadingOverlay.End();
+    }
+
+    /// <summary>Advances the background SDF build and returns true while the modal overlay is active.</summary>
+    private bool PollCollisionBuild(float frameDt)
+    {
+        if (_fieldBuildTask is null)
+        {
+            return false;
+        }
+
+        if (!_fieldBuildTask.IsCompleted)
+        {
+            _loadingOverlay.Update(frameDt);
+            return true;
+        }
+
+        Task<SignedDistanceField?> task = _fieldBuildTask;
+        IReadOnlyList<CollisionMesh> meshes = _fieldBuildMeshes!;
+        _fieldBuildTask = null;
+        _fieldProgress = null;
+        _fieldBuildMeshes = null;
+        _loadingOverlay.End();
+
+        try
+        {
+            SignedDistanceField? field = task.GetAwaiter().GetResult();
+            _simulation.SetCollisionField(meshes, field);
+            if (field is null)
+            {
+                _toasts.Show("Collision field unavailable; using exact mesh fallback.", ToastKind.Warning, 4f);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _simulation.SetCollisionField(meshes, null);
+            _toasts.Show($"Collision field failed: {ex.Message}", ToastKind.Warning, 5f);
+        }
+
+        return false;
     }
 
     private SimulationConfig BuildConfig()
@@ -187,6 +258,11 @@ public sealed class PlenumApplication
         int height = Raylib.GetScreenHeight();
         float frameDt = Raylib.GetFrameTime();
         _toasts.Update(frameDt);
+
+        if (PollCollisionBuild(frameDt))
+        {
+            return;
+        }
 
         if (_exportRequested)
         {
@@ -296,6 +372,13 @@ public sealed class PlenumApplication
         _renderer.Draw(_camera, _simulation.Snapshot, width, height);
         DrawHud(width, height);
         _ui.BeginFrame();
+        if (_loadingOverlay.IsActive)
+        {
+            _loadingOverlay.Draw(width, height, _fieldProgress?.Value ?? 0f);
+            Raylib.EndDrawing();
+            return;
+        }
+
         if (_vesselChooser.IsOpen)
         {
             _vesselChooser.Draw(width, height);

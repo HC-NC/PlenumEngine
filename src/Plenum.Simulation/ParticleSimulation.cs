@@ -89,6 +89,16 @@ public sealed class ParticleSimulation
         _solver?.SetCollisionScene(_meshScene);
     }
 
+    /// <summary>
+    /// Applies collision geometry together with a distance field built off the UI thread. A null
+    /// field keeps the swept-BVH fallback.
+    /// </summary>
+    public void SetCollisionField(IReadOnlyList<CollisionMesh>? meshes, SignedDistanceField? field)
+    {
+        _meshScene = MeshCollisionScene.CreateWithField(meshes, field);
+        _solver?.SetCollisionScene(_meshScene);
+    }
+
     /// <summary>Rebuilds particles, curl field, and rig for the supplied configuration (clamped to valid ranges).</summary>
     public void Reset(SimulationConfig config)
     {

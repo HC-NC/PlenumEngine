@@ -48,15 +48,45 @@ public sealed class MeshCollisionScene
     /// <summary>Precomputed distance field used for the constant-time collision path, when available.</summary>
     public SignedDistanceField? Field => _field;
 
-    public static MeshCollisionScene? Create(IReadOnlyList<CollisionMesh>? meshes)
+    public static MeshCollisionScene? Create(IReadOnlyList<CollisionMesh>? meshes, IProgress<float>? progress = null)
     {
-        if (meshes is null || meshes.Count == 0)
+        if (!TryCreateBvhs(meshes, out TriangleBvh[]? bvhs, out List<CollisionMesh>? collisionMeshes))
         {
             return null;
         }
 
-        var bvhs = new List<TriangleBvh>(meshes.Count);
-        var collisionMeshes = new List<CollisionMesh>(meshes.Count);
+        SignedDistanceField? field = SignedDistanceField.Create(collisionMeshes, progress);
+        return new MeshCollisionScene(bvhs, field);
+    }
+
+    /// <summary>
+    /// Creates the scene around a distance field that was built off the UI thread. Passing a null
+    /// field keeps the exact swept-BVH path as a fallback.
+    /// </summary>
+    public static MeshCollisionScene? CreateWithField(IReadOnlyList<CollisionMesh>? meshes, SignedDistanceField? field)
+    {
+        if (!TryCreateBvhs(meshes, out TriangleBvh[]? bvhs, out _))
+        {
+            return null;
+        }
+
+        return new MeshCollisionScene(bvhs, field);
+    }
+
+    private static bool TryCreateBvhs(
+        IReadOnlyList<CollisionMesh>? meshes,
+        out TriangleBvh[] bvhs,
+        out List<CollisionMesh> collisionMeshes)
+    {
+        bvhs = [];
+        collisionMeshes = [];
+        if (meshes is null || meshes.Count == 0)
+        {
+            return false;
+        }
+
+        var bvhList = new List<TriangleBvh>(meshes.Count);
+        collisionMeshes = new List<CollisionMesh>(meshes.Count);
         foreach (CollisionMesh? mesh in meshes)
         {
             if (mesh is null || mesh.TriangleCount == 0)
@@ -64,17 +94,18 @@ public sealed class MeshCollisionScene
                 continue;
             }
 
-            bvhs.Add(new TriangleBvh(mesh));
+            bvhList.Add(new TriangleBvh(mesh));
             collisionMeshes.Add(mesh);
         }
 
-        if (bvhs.Count == 0)
+        if (bvhList.Count == 0)
         {
-            return null;
+            collisionMeshes = [];
+            return false;
         }
 
-        SignedDistanceField? field = SignedDistanceField.Create(collisionMeshes);
-        return new MeshCollisionScene(bvhs.ToArray(), field);
+        bvhs = bvhList.ToArray();
+        return true;
     }
 
     /// <summary>

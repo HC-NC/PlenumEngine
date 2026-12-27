@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Plenum.Core.Geometry;
@@ -61,12 +62,18 @@ public sealed class SignedDistanceField
 
     public int NodeCount => _distances.Length;
 
+    /// <summary>
+    /// Builds a distance field for the supplied meshes. <paramref name="progress"/> receives
+    /// completion percentages in [0, 100] as Z slices finish.
+    /// </summary>
     public static SignedDistanceField? Create(
         IReadOnlyList<CollisionMesh>? meshes,
+        IProgress<float>? progress = null,
         float preferredCellSize = DefaultCellSize,
         float margin = DefaultMargin,
         int maxNodes = DefaultMaxNodes)
     {
+        progress?.Report(0f);
         if (meshes is null || meshes.Count == 0 || maxNodes < 8)
         {
             return null;
@@ -129,6 +136,7 @@ public sealed class SignedDistanceField
         // Unreached nodes use +infinity as a sentinel so the flood fill can distinguish exterior
         // nodes (reachable from the grid boundary) from enclosed interiors of closed meshes.
         float farValue = anyClosed ? float.PositiveInfinity : band;
+        int completedSlices = 0;
         Parallel.For(0, sizeZ, z =>
         {
             float pz = gridMin.Z + z * cell;
@@ -143,6 +151,9 @@ public sealed class SignedDistanceField
                     distances[sliceBase + x] = EvaluateDistance(sourceArray, point, band, farValue);
                 }
             }
+
+            int done = Interlocked.Increment(ref completedSlices);
+            progress?.Report(done * 100f / sizeZ);
         });
 
         if (anyClosed)
@@ -150,6 +161,7 @@ public sealed class SignedDistanceField
             FloodFillExterior(distances, sizeX, sizeY, sizeZ, band);
         }
 
+        progress?.Report(100f);
         return new SignedDistanceField(distances, gridMin, cell, sizeX, sizeY, sizeZ, band);
     }
 
