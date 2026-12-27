@@ -64,6 +64,16 @@ public sealed class ParticleSimulation
         Noise.Rebuild(0f);
     }
 
+    /// <summary>Updates rig tuning (swirl gain, grip sensitivity) without disturbing particle state.</summary>
+    public void UpdateRig(RigConfig rig)
+    {
+        ArgumentNullException.ThrowIfNull(rig);
+
+        SimulationConfig updated = Config with { Rig = rig.Clamp() };
+        updated.Validate();
+        Config = updated;
+    }
+
     /// <summary>
     /// Samples pointer input, runs as many fixed substeps as the frame budget allows, and returns the substep count.
     /// </summary>

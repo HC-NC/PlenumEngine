@@ -1,5 +1,7 @@
 using System;
+using System.IO;
 using System.Numerics;
+using Plenum.App.Export;
 using Plenum.App.Input;
 using Plenum.App.Ui;
 using Plenum.App.Workflow;
@@ -26,11 +28,15 @@ public sealed class PlenumApplication
     private readonly ImportWorkflow _import = new();
     private readonly ToastHost _toasts = new();
     private readonly VesselChooserDialog _vesselChooser = new();
+    private readonly ImmediateUi _ui = new();
+    private readonly ControlPanel _controlPanel = new();
 
     private OrbitCamera _camera = null!;
     private SceneRenderer _renderer = null!;
     private SceneSession _session = null!;
     private ParticleSimulation _simulation = null!;
+    private SimulationConfig _baseConfig = null!;
+    private bool _exportRequested;
 
     public void Run(string[] args)
     {
@@ -77,6 +83,7 @@ public sealed class PlenumApplication
     {
         _session?.Dispose();
         _session = session;
+        _baseConfig = session.BaseConfig;
         _state.Vessel = session.Vessel;
         _state.Preset = session.Preset;
         _state.ParticleCount = session.BaseConfig.ParticleCount;
@@ -86,18 +93,24 @@ public sealed class PlenumApplication
         _renderer.SetVessel(session.Vessel);
         _renderer.SetScene(session.RenderScene);
         _drag.Cancel();
+        _ui.CancelInteractions();
         Raylib.SetWindowTitle($"Plenum - {session.DisplayName}");
     }
 
     private SimulationConfig BuildConfig()
     {
-        RigConfig rig = _session.BaseConfig.Rig with { SwirlGain = _state.SwirlGain };
-        rig = _state.Shake.Apply(rig);
-        return _session.BaseConfig with
+        SimulationConfig config = _baseConfig with
         {
             ParticleCount = _state.ParticleCount,
-            Rig = rig,
+            Rig = BuildRigConfig(),
         };
+        return config.Clamp();
+    }
+
+    private RigConfig BuildRigConfig()
+    {
+        RigConfig rig = _baseConfig.Rig with { SwirlGain = _state.SwirlGain };
+        return _state.Shake.Apply(rig).Clamp();
     }
 
     private void ResetSimulation()
@@ -132,6 +145,7 @@ public sealed class PlenumApplication
                 }
                 else
                 {
+                    _ui.CancelInteractions();
                     _vesselChooser.Open(result.PendingRaw!);
                 }
 
@@ -171,6 +185,12 @@ public sealed class PlenumApplication
         int height = Raylib.GetScreenHeight();
         float frameDt = Raylib.GetFrameTime();
         _toasts.Update(frameDt);
+
+        if (_exportRequested)
+        {
+            _exportRequested = false;
+            ExportCurrentSession();
+        }
 
         Vector2 mouse = Raylib.GetMousePosition();
         Vector2 mouseDelta = Raylib.GetMouseDelta();
@@ -221,10 +241,12 @@ public sealed class PlenumApplication
 
         _camera.UpdateAspect((float)width / Math.Max(1, height));
 
-        bool rightDown = Raylib.IsMouseButtonDown(MouseButton.Right);
+        bool pointerOverUi = ControlPanel.Contains(mouse, width, height) || _ui.IsInteracting;
+        bool rightDown = Raylib.IsMouseButtonDown(MouseButton.Right) && !pointerOverUi;
+        float wheel = pointerOverUi ? 0f : Raylib.GetMouseWheelMove();
         var cameraInput = new CameraInput(
             rightDown ? mouseDelta : Vector2.Zero,
-            Raylib.GetMouseWheelMove(),
+            wheel,
             Raylib.IsKeyPressed(KeyboardKey.R));
         _camera.Apply(cameraInput);
 
@@ -245,7 +267,7 @@ public sealed class PlenumApplication
             mouseDelta,
             Raylib.IsMouseButtonPressed(MouseButton.Left),
             Raylib.IsMouseButtonDown(MouseButton.Left),
-            pointerCapturedByUi: false,
+            pointerCapturedByUi: pointerOverUi,
             _simulation.Rig.Pose,
             _simulation.Vessel.Radius);
 
@@ -264,13 +286,64 @@ public sealed class PlenumApplication
         Raylib.ClearBackground(new Color(6, 8, 13, 255));
         _renderer.Draw(_camera, _simulation.Snapshot, width, height);
         DrawHud(width, height);
+        _ui.BeginFrame();
         if (_vesselChooser.IsOpen)
         {
             _vesselChooser.Draw(width, height);
         }
+        else
+        {
+            ControlPanelAction actions = _controlPanel.Draw(_ui, _state, _session, width, height);
+            HandleControlPanelActions(actions);
+        }
 
         _toasts.Draw(width, height);
         Raylib.EndDrawing();
+    }
+
+    private void HandleControlPanelActions(ControlPanelAction actions)
+    {
+        if ((actions & ControlPanelAction.PresetChanged) != 0)
+        {
+            _baseConfig = _state.Preset.Config;
+            _state.SwirlGain = _state.Preset.Config.Rig.SwirlGain;
+            ResetSimulation();
+            _toasts.Show($"Preset: {_state.Preset.DisplayName}.", ToastKind.Info, 2.5f);
+        }
+
+        if ((actions & ControlPanelAction.ParticlesCommitted) != 0)
+        {
+            ResetSimulation();
+            _toasts.Show($"{_state.ParticleCount:N0} particles.", ToastKind.Info, 2.5f);
+        }
+
+        if ((actions & ControlPanelAction.ResetSimulation) != 0)
+        {
+            ResetSimulation();
+        }
+
+        if ((actions & ControlPanelAction.RigTuningChanged) != 0)
+        {
+            _simulation.UpdateRig(BuildRigConfig());
+        }
+
+        if ((actions & ControlPanelAction.ExportRequested) != 0)
+        {
+            _exportRequested = true;
+        }
+    }
+
+    private void ExportCurrentSession()
+    {
+        try
+        {
+            string path = PackageExporter.ExportRawImport(_session, _state.Preset, _state.ParticleCount, _state.SwirlGain);
+            _toasts.Show($"Exported '{Path.GetFileName(path)}'.", ToastKind.Info, 6f);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _toasts.Show($"Export failed: {ex.Message}", ToastKind.Error, 6f);
+        }
     }
 
     private void DrawHud(int width, int height)
