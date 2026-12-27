@@ -69,6 +69,12 @@ public sealed class PlenumApplication
         {
             _gpuCapabilities = GpuCapabilities.Probe();
             _backendFactory = new SimulationBackendFactory(_gpuCapabilities);
+            if (args.Length > 0 && string.Equals(args[0], "--verify-backend", StringComparison.OrdinalIgnoreCase))
+            {
+                BackendVerification.Run(_backendFactory);
+                return;
+            }
+
             _camera = new OrbitCamera((float)Raylib.GetScreenWidth() / Math.Max(1, Raylib.GetScreenHeight()));
             _renderer = new SceneRenderer(_renderSettings);
             StartSession(SceneSession.CreateDefault(_state.Vessel, _state.Preset, _state.ParticleCount));
