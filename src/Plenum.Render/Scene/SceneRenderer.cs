@@ -7,6 +7,7 @@ using Plenum.Render.Lighting;
 using Plenum.Render.Meshes;
 using Plenum.Render.Passes;
 using Plenum.Render.Shaders;
+using Plenum.Simulation.Particles;
 using Plenum.Simulation.Vessel;
 using Raylib_cs;
 
@@ -24,6 +25,7 @@ public sealed class SceneRenderer : IDisposable
     private readonly ShaderProgram _litShader;
     private readonly BloomPass _bloomPass;
     private readonly CompositePass _compositePass;
+    private readonly ParticlePass _particlePass;
     private readonly uint _fullscreenVao;
 
     private GpuMesh? _glassMesh;
@@ -42,6 +44,7 @@ public sealed class SceneRenderer : IDisposable
         _fullscreenVao = Rlgl.LoadVertexArray();
         _bloomPass = new BloomPass(_fullscreenVao);
         _compositePass = new CompositePass(_fullscreenVao);
+        _particlePass = new ParticlePass();
     }
 
     public RenderSettings Settings => _settings;
@@ -64,7 +67,16 @@ public sealed class SceneRenderer : IDisposable
             : null;
     }
 
-    public void DrawFrame(OrbitCamera camera, in VesselPose pose, int width, int height)
+    public void Draw(OrbitCamera camera, in VesselPose pose, int width, int height) =>
+        DrawCore(camera, pose, null, width, height);
+
+    public void Draw(OrbitCamera camera, in ParticleSnapshot snapshot, int width, int height) =>
+        DrawCore(camera, snapshot.Pose, snapshot.Field, width, height);
+
+    public void DrawFrame(OrbitCamera camera, in VesselPose pose, int width, int height) =>
+        DrawCore(camera, pose, null, width, height);
+
+    private void DrawCore(OrbitCamera camera, in VesselPose pose, ParticleField? particles, int width, int height)
     {
         ArgumentNullException.ThrowIfNull(camera);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -89,6 +101,12 @@ public sealed class SceneRenderer : IDisposable
         Matrix4x4 model = pose.ToMatrix();
         DrawOpaqueBase(camera, model);
         DrawGlass(camera, model, backFaces: true);
+
+        if (particles is not null && _settings.ShowParticles)
+        {
+            _particlePass.Draw(particles, camera, (float)Raylib.GetTime(), _settings);
+        }
+
         DrawGlass(camera, model, backFaces: false);
         _sceneTarget.End();
 
@@ -115,6 +133,7 @@ public sealed class SceneRenderer : IDisposable
         _bloomChain?.Dispose();
         _bloomPass.Dispose();
         _compositePass.Dispose();
+        _particlePass.Dispose();
         _skyShader.Dispose();
         _glassShader.Dispose();
         _litShader.Dispose();
