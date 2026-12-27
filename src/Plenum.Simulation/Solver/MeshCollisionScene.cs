@@ -8,8 +8,10 @@ namespace Plenum.Simulation.Solver;
 
 /// <summary>
 /// Read-only set of triangle BVHs (vessel-local space) that resolves particle contacts with imported
-/// model geometry. Particles are swept from their previous position so fast flakes cannot tunnel
-/// through thin branches, and upward-facing surfaces let slow particles settle instead of bouncing.
+/// model geometry. Normal substeps resolve against a precomputed <see cref="SignedDistanceField"/>
+/// (O(1) lookups); when a particle's substep displacement exceeds one SDF cell, the swept BVH query
+/// takes over so fast particles cannot tunnel through thin branches. Upward-facing surfaces let slow
+/// particles settle instead of bouncing.
 /// </summary>
 public sealed class MeshCollisionScene
 {
@@ -19,10 +21,12 @@ public sealed class MeshCollisionScene
     private const int Iterations = 2;
 
     private readonly TriangleBvh[] _meshes;
+    private readonly SignedDistanceField? _field;
 
-    private MeshCollisionScene(TriangleBvh[] meshes)
+    private MeshCollisionScene(TriangleBvh[] meshes, SignedDistanceField? field)
     {
         _meshes = meshes;
+        _field = field;
     }
 
     public int MeshCount => _meshes.Length;
@@ -41,6 +45,9 @@ public sealed class MeshCollisionScene
         }
     }
 
+    /// <summary>Precomputed distance field used for the constant-time collision path, when available.</summary>
+    public SignedDistanceField? Field => _field;
+
     public static MeshCollisionScene? Create(IReadOnlyList<CollisionMesh>? meshes)
     {
         if (meshes is null || meshes.Count == 0)
@@ -49,6 +56,7 @@ public sealed class MeshCollisionScene
         }
 
         var bvhs = new List<TriangleBvh>(meshes.Count);
+        var collisionMeshes = new List<CollisionMesh>(meshes.Count);
         foreach (CollisionMesh? mesh in meshes)
         {
             if (mesh is null || mesh.TriangleCount == 0)
@@ -57,14 +65,21 @@ public sealed class MeshCollisionScene
             }
 
             bvhs.Add(new TriangleBvh(mesh));
+            collisionMeshes.Add(mesh);
         }
 
-        return bvhs.Count == 0 ? null : new MeshCollisionScene(bvhs.ToArray());
+        if (bvhs.Count == 0)
+        {
+            return null;
+        }
+
+        SignedDistanceField? field = SignedDistanceField.Create(collisionMeshes);
+        return new MeshCollisionScene(bvhs.ToArray(), field);
     }
 
     /// <summary>
-    /// Resolves a swept particle segment in vessel-local space against the model meshes.
-    /// Returns true when a contact was resolved.
+    /// Resolves a particle step in vessel-local space against the model meshes. Returns true when a
+    /// contact was resolved.
     /// </summary>
     public bool Resolve(
         Vector3 previousLocalPosition,
@@ -78,6 +93,56 @@ public sealed class MeshCollisionScene
             return false;
         }
 
+        if (_field is not null)
+        {
+            float maxStep = _field.CellSize;
+            float stepSquared = Vector3.DistanceSquared(previousLocalPosition, localPosition);
+            if (stepSquared <= maxStep * maxStep)
+            {
+                return ResolveField(_field, ref localPosition, ref relativeVelocity, radius, config);
+            }
+        }
+
+        return ResolveSwept(previousLocalPosition, ref localPosition, ref relativeVelocity, radius, config);
+    }
+
+    private bool ResolveField(
+        SignedDistanceField field,
+        ref Vector3 localPosition,
+        ref Vector3 relativeVelocity,
+        float radius,
+        in SimulationConfig config)
+    {
+        bool anyContact = false;
+        for (int iteration = 0; iteration < Iterations; iteration++)
+        {
+            float distance = field.Sample(localPosition);
+            if (distance >= radius - ContactEpsilon)
+            {
+                break;
+            }
+
+            Vector3 normal = field.Gradient(localPosition);
+            if (normal.LengthSquared() < 0.5f)
+            {
+                normal = Vector3.UnitY;
+            }
+
+            localPosition += normal * (radius - distance);
+            ApplyContactImpulse(ref relativeVelocity, normal, config);
+            anyContact = true;
+        }
+
+        return anyContact;
+    }
+
+    private bool ResolveSwept(
+        Vector3 previousLocalPosition,
+        ref Vector3 localPosition,
+        ref Vector3 relativeVelocity,
+        float radius,
+        in SimulationConfig config)
+    {
         bool anyContact = false;
         Vector3 segmentStart = previousLocalPosition;
         for (int iteration = 0; iteration < Iterations; iteration++)
@@ -89,24 +154,29 @@ public sealed class MeshCollisionScene
             }
 
             localPosition = contact.TrianglePoint + contact.Normal * radius;
-            Vector3 normal = contact.Normal;
-            float normalSpeed = Vector3.Dot(relativeVelocity, normal);
-            if (normalSpeed < 0f)
-            {
-                bool restingContact = normal.Y >= UpwardNormalY && normalSpeed > -StickNormalSpeed;
-                float normalImpulse = restingContact ? normalSpeed : (1f + config.ModelRestitution) * normalSpeed;
-                relativeVelocity -= normal * normalImpulse;
-
-                Vector3 normalComponent = normal * Vector3.Dot(relativeVelocity, normal);
-                Vector3 tangent = relativeVelocity - normalComponent;
-                relativeVelocity = normalComponent + tangent * (1f - config.ModelFriction);
-            }
-
+            ApplyContactImpulse(ref relativeVelocity, contact.Normal, config);
             segmentStart = localPosition;
             anyContact = true;
         }
 
         return anyContact;
+    }
+
+    private static void ApplyContactImpulse(ref Vector3 relativeVelocity, Vector3 normal, in SimulationConfig config)
+    {
+        float normalSpeed = Vector3.Dot(relativeVelocity, normal);
+        if (normalSpeed >= 0f)
+        {
+            return;
+        }
+
+        bool restingContact = normal.Y >= UpwardNormalY && normalSpeed > -StickNormalSpeed;
+        float normalImpulse = restingContact ? normalSpeed : (1f + config.ModelRestitution) * normalSpeed;
+        relativeVelocity -= normal * normalImpulse;
+
+        Vector3 normalComponent = normal * Vector3.Dot(relativeVelocity, normal);
+        Vector3 tangent = relativeVelocity - normalComponent;
+        relativeVelocity = normalComponent + tangent * (1f - config.ModelFriction);
     }
 
     private bool TryFindNearest(Vector3 a, Vector3 b, float maxDistance, out SegmentContact nearest)
