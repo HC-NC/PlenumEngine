@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using Plenum.Core.Vessel;
 using Plenum.Render.Camera;
@@ -242,39 +243,34 @@ public sealed class SceneRenderer : IDisposable
         _modelShader.Set("uAlbedo", 0);
         _modelShader.Set("uShininess", 48f);
 
+        if (transparentPass)
+        {
+            DrawTransparentModels(camera, vesselMatrix, time);
+            return;
+        }
+
+        GlState.SetCullEnabled(true);
+        GlState.SetCullFace(GlState.CullBack);
+
         bool anyDrawn = false;
         foreach (SceneNodeInstance node in _scene.Nodes)
         {
             Matrix4x4 world = node.LocalTransform * vesselMatrix;
-            float pulse = 1f;
-            if (node.Behavior.Type == Plenum.Core.Scene.NodeBehaviorType.EmissivePulse)
-            {
-                pulse = 0.70f + 0.30f * MathF.Sin(time * 2.4f);
-            }
+            float pulse = GetPulse(node, time);
+            Matrix4x4 normalMatrix = NormalMatrix(world);
 
             foreach (ModelSubMesh part in node.Model.Parts)
             {
                 ModelMaterial material = part.Material;
-                if (material.IsTransparent != transparentPass)
+                if (material.IsTransparent)
                 {
                     continue;
                 }
 
-                _modelShader.Set("uModel", world);
-                _modelShader.Set("uBaseColor", new Vector3(material.BaseColor.X, material.BaseColor.Y, material.BaseColor.Z));
-                _modelShader.Set("uEmissive", material.Emissive * pulse);
-                _modelShader.Set("uAlpha", material.BaseColor.W);
-                _modelShader.Set("uSpecularStrength", 0.30f);
-                _modelShader.Set("uHasTexture", material.HasAlbedoTexture ? 1f : 0f);
-
-                if (material.HasAlbedoTexture)
-                {
-                    GlState.ActiveTextureSlot(0);
-                    GlState.BindTexture(material.AlbedoTexture);
-                }
-
-                _modelShader.Use();
-                part.Mesh.Draw();
+                // glTF doubleSided geometry must not be culled; the shader flips the normal for
+                // back faces so both sides shade correctly.
+                GlState.SetCullEnabled(!material.DoubleSided);
+                DrawPart(part, world, normalMatrix, pulse);
                 anyDrawn = true;
             }
         }
@@ -285,6 +281,100 @@ public sealed class SceneRenderer : IDisposable
             GlState.UnbindTexture();
         }
     }
+
+    private void DrawTransparentModels(OrbitCamera camera, Matrix4x4 vesselMatrix, float time)
+    {
+        if (_scene is null || _scene.Nodes.Count == 0)
+        {
+            return;
+        }
+
+        var drawList = new List<TransparentDraw>();
+        foreach (SceneNodeInstance node in _scene.Nodes)
+        {
+            Matrix4x4 world = node.LocalTransform * vesselMatrix;
+            float pulse = GetPulse(node, time);
+            Matrix4x4 normalMatrix = NormalMatrix(world);
+            var worldOrigin = new Vector3(world.M41, world.M42, world.M43);
+            float distanceSquared = Vector3.DistanceSquared(camera.Position, worldOrigin);
+
+            foreach (ModelSubMesh part in node.Model.Parts)
+            {
+                if (!part.Material.IsTransparent)
+                {
+                    continue;
+                }
+
+                drawList.Add(new TransparentDraw(distanceSquared, world, normalMatrix, part, pulse));
+            }
+        }
+
+        if (drawList.Count == 0)
+        {
+            return;
+        }
+
+        // Back-to-front so overlapping blended surfaces composite in the expected order.
+        drawList.Sort(static (left, right) => right.DistanceSquared.CompareTo(left.DistanceSquared));
+
+        GlState.SetCullEnabled(false);
+        foreach (TransparentDraw draw in drawList)
+        {
+            DrawPart(draw.Part, draw.World, draw.NormalMatrix, draw.Pulse);
+        }
+
+        GlState.ActiveTextureSlot(0);
+        GlState.UnbindTexture();
+    }
+
+    private void DrawPart(ModelSubMesh part, Matrix4x4 world, Matrix4x4 normalMatrix, float pulse)
+    {
+        ModelMaterial material = part.Material;
+        _modelShader.Set("uModel", world);
+        _modelShader.Set("uNormalMatrix", normalMatrix);
+        _modelShader.Set("uBaseColor", new Vector3(material.BaseColor.X, material.BaseColor.Y, material.BaseColor.Z));
+        _modelShader.Set("uEmissive", material.Emissive * pulse);
+        _modelShader.Set("uAlpha", material.BaseColor.W);
+        _modelShader.Set("uAlphaMode", (int)material.AlphaMode);
+        _modelShader.Set("uAlphaCutoff", material.AlphaCutoff);
+        _modelShader.Set("uSpecularStrength", 0.30f);
+        _modelShader.Set("uHasTexture", material.HasAlbedoTexture ? 1f : 0f);
+
+        if (material.HasAlbedoTexture)
+        {
+            GlState.ActiveTextureSlot(0);
+            GlState.BindTexture(material.AlbedoTexture);
+        }
+
+        _modelShader.Use();
+        part.Mesh.Draw();
+    }
+
+    private static float GetPulse(SceneNodeInstance node, float time) =>
+        node.Behavior.Type == Plenum.Core.Scene.NodeBehaviorType.EmissivePulse
+            ? 0.70f + 0.30f * MathF.Sin(time * 2.4f)
+            : 1f;
+
+    private static Matrix4x4 NormalMatrix(Matrix4x4 model)
+    {
+        if (!Matrix4x4.Invert(model, out Matrix4x4 inverse))
+        {
+            return Matrix4x4.Identity;
+        }
+
+        Matrix4x4 normal = Matrix4x4.Transpose(inverse);
+        normal.M41 = 0f;
+        normal.M42 = 0f;
+        normal.M43 = 0f;
+        return normal;
+    }
+
+    private readonly record struct TransparentDraw(
+        float DistanceSquared,
+        Matrix4x4 World,
+        Matrix4x4 NormalMatrix,
+        ModelSubMesh Part,
+        float Pulse);
 
     private void DrawGlass(OrbitCamera camera, Matrix4x4 model, bool backFaces)
     {

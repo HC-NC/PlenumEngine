@@ -18,6 +18,8 @@ uniform vec3 uAmbientGround;
 uniform vec3 uBaseColor;
 uniform vec3 uEmissive;
 uniform float uAlpha;
+uniform int uAlphaMode;
+uniform float uAlphaCutoff;
 uniform float uSpecularStrength;
 uniform float uShininess;
 
@@ -31,12 +33,24 @@ void main()
 
     vec3 albedo = uBaseColor * texel.rgb;
     float alpha = clamp(uAlpha * texel.a, 0.0, 1.0);
-    if (alpha < 0.01)
+    if (uAlphaMode == 1 && alpha < uAlphaCutoff)
+    {
+        discard;
+    }
+    if (uAlphaMode == 0)
+    {
+        alpha = 1.0;
+    }
+    else if (uAlphaMode == 2 && alpha < 0.01)
     {
         discard;
     }
 
     vec3 normal = normalize(vWorldNormal);
+    if (!gl_FrontFacing)
+    {
+        normal = -normal;
+    }
     vec3 view = normalize(uCameraPos - vWorldPos);
 
     float keyLight = max(dot(normal, uKeyDir), 0.0);

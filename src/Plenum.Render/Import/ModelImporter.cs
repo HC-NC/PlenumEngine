@@ -31,6 +31,10 @@ public static unsafe class ModelImporter
             throw new NotSupportedException($"Model format '{extension}' is not supported. Use .glb or .obj.");
         }
 
+        IReadOnlyList<GlbMaterialInfo> materialInfos = extension == ".glb"
+            ? GlbMaterialReader.Read(fullPath)
+            : Array.Empty<GlbMaterialInfo>();
+
         Model model = Raylib.LoadModel(fullPath);
         if (model.Meshes == null || model.MeshCount <= 0)
         {
@@ -70,7 +74,10 @@ public static unsafe class ModelImporter
                 Material material = model.Materials != null && model.MaterialCount > 0
                     ? model.Materials[materialIndex]
                     : default;
-                ModelMaterial modelMaterial = ReadMaterial(material, textureCache, textures);
+                GlbMaterialInfo? materialInfo = materialIndex < materialInfos.Count
+                    ? materialInfos[materialIndex]
+                    : null;
+                ModelMaterial modelMaterial = ReadMaterial(material, materialInfo, textureCache, textures);
 
                 parts.Add(new ModelSubMesh(new GpuMesh(data), modelMaterial));
             }
@@ -115,12 +122,15 @@ public static unsafe class ModelImporter
 
     private static ModelMaterial ReadMaterial(
         Material material,
+        GlbMaterialInfo? materialInfo,
         Dictionary<uint, Texture2D> textureCache,
         List<Texture2D> textures)
     {
         if (material.Maps == null)
         {
-            return ModelMaterial.Default;
+            return materialInfo is { } info
+                ? new ModelMaterial(Vector4.One, Vector3.Zero, default, false, info.AlphaMode, info.AlphaCutoff, info.DoubleSided)
+                : ModelMaterial.Default;
         }
 
         MaterialMap albedoMap = material.Maps[(int)MaterialMapIndex.Albedo];
@@ -157,7 +167,14 @@ public static unsafe class ModelImporter
             hasTexture = texture.Id != 0;
         }
 
-        return new ModelMaterial(baseColor, emissive, texture, hasTexture);
+        // glTF materials carry their alpha mode and sidedness in the JSON chunk, which Raylib does
+        // not surface. Non-glTF formats (obj) keep the legacy base-color-alpha heuristic.
+        ModelAlphaMode alphaMode = materialInfo?.AlphaMode
+            ?? (baseColor.W < 0.999f ? ModelAlphaMode.Blend : ModelAlphaMode.Opaque);
+        float alphaCutoff = materialInfo?.AlphaCutoff ?? 0.5f;
+        bool doubleSided = materialInfo?.DoubleSided ?? false;
+
+        return new ModelMaterial(baseColor, emissive, texture, hasTexture, alphaMode, alphaCutoff, doubleSided);
     }
 
     private static Texture2D DuplicateTexture(Texture2D source)
