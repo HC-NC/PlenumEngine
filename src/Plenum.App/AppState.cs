@@ -27,4 +27,6 @@ public sealed class AppState
     }
 
     public ShakeSettings Shake { get; } = new();
+
+    public bool ShowPerformanceHud { get; set; } = true;
 }

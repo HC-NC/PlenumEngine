@@ -60,6 +60,22 @@ public sealed class SceneSession : IDisposable
 
     public string? RawFileName { get; }
 
+    /// <summary>True when the raw source model lives under the git-ignored local_assets directory.</summary>
+    public bool IsLocalAssetSource
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(RawModelPath))
+            {
+                return false;
+            }
+
+            string normalized = RawModelPath.Replace('\\', '/');
+            return normalized.StartsWith("local_assets/", StringComparison.OrdinalIgnoreCase) ||
+                   normalized.Contains("/local_assets/", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     public bool HasUnknownBehaviors
     {
         get

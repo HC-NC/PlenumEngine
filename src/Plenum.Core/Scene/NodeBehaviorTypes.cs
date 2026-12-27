@@ -33,4 +33,23 @@ public static class NodeBehaviorTypes
         type = NodeBehaviorType.Unknown;
         return false;
     }
+
+    /// <summary>Short human-readable label for the control panel.</summary>
+    public static string Describe(NodeBehavior behavior)
+    {
+        if (behavior is null)
+        {
+            return "Static";
+        }
+
+        return behavior.Type switch
+        {
+            NodeBehaviorType.Static => "Static",
+            NodeBehaviorType.SpringSway => "Spring sway (renders static)",
+            NodeBehaviorType.RigidBody => "Rigid body (renders static)",
+            NodeBehaviorType.EmissivePulse => "Emissive pulse",
+            NodeBehaviorType.Unknown => "Unknown (renders static)",
+            _ => "Unknown (renders static)",
+        };
+    }
 }

@@ -30,6 +30,7 @@ public sealed class PlenumApplication
     private readonly VesselChooserDialog _vesselChooser = new();
     private readonly ImmediateUi _ui = new();
     private readonly ControlPanel _controlPanel = new();
+    private readonly PerformanceMetrics _performance = new();
 
     private OrbitCamera _camera = null!;
     private SceneRenderer _renderer = null!;
@@ -92,6 +93,7 @@ public sealed class PlenumApplication
         _simulation = new ParticleSimulation(session.Vessel, BuildConfig());
         _renderer.SetVessel(session.Vessel);
         _renderer.SetScene(session.RenderScene);
+        _simulation.SetCollisionScene(session.RenderScene?.BuildCollisionMeshes());
         _drag.Cancel();
         _ui.CancelInteractions();
         Raylib.SetWindowTitle($"Plenum - {session.DisplayName}");
@@ -260,6 +262,11 @@ public sealed class PlenumApplication
             ResetSimulation();
         }
 
+        if (Raylib.IsKeyPressed(KeyboardKey.F3))
+        {
+            _state.ShowPerformanceHud = !_state.ShowPerformanceHud;
+        }
+
         RigInput rigInput = _drag.Update(
             _camera,
             new Vector2(width, height),
@@ -275,6 +282,8 @@ public sealed class PlenumApplication
         {
             _simulation.Advance(rigInput, frameDt);
         }
+
+        _performance.Update(frameDt, _simulation.LastStepMilliseconds);
     }
 
     private void RenderFrame()
@@ -357,8 +366,21 @@ public sealed class PlenumApplication
             18,
             new Color(180, 196, 220, 220));
 
-        string hint = "LMB: shake & swirl   RMB: orbit   Wheel: zoom   R: reset view   Space: pause   Backspace: reset   Drop: .glb / .obj / .plenum";
+        string hint = "LMB: shake & swirl   RMB: orbit   Wheel: zoom   R: reset view   Space: pause   Backspace: reset   F3: perf HUD   Drop: .glb / .obj / .plenum";
         Raylib.DrawText(hint, margin, height - margin - 16, 16, new Color(150, 165, 190, 190));
+
+        if (_state.ShowPerformanceHud)
+        {
+            PerformanceHud.Draw(
+                margin,
+                margin + 64,
+                Raylib.GetFPS(),
+                Raylib.GetFrameTime() * 1000f,
+                _simulation.LastStepMilliseconds,
+                _simulation.LastSubsteps,
+                _simulation.Field.Count,
+                _performance);
+        }
 
         if (_state.Paused)
         {

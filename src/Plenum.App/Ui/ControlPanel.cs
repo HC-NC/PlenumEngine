@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using Plenum.App.Input;
 using Plenum.App.Workflow;
+using Plenum.Core.Scene;
 using Plenum.Simulation.Config;
 using Raylib_cs;
 
@@ -26,7 +27,7 @@ public sealed class ControlPanel
 {
     public const float PanelWidth = 312f;
     public const float PanelMargin = 18f;
-    public const float PanelHeight = 480f;
+    public const float PanelHeight = 600f;
 
     public static Rectangle GetBounds(int viewportWidth, int viewportHeight)
     {
@@ -93,7 +94,9 @@ public sealed class ControlPanel
             }
         }
 
-        y += presetHeight * 2f + 6f + 14f;
+        y += presetHeight * 2f + 6f;
+        DrawClippedText(state.Preset.Description, (int)x, (int)y, (int)width, 13, new Color((byte)148, (byte)170, (byte)204, (byte)230));
+        y += 18f + 12f;
 
         Widgets.SectionLabel("PARTICLES", (int)x, (int)y);
         y += 20f;
@@ -187,6 +190,31 @@ public sealed class ControlPanel
 
         y += 44f + 14f;
 
+        IReadOnlyList<SceneNode>? nodes = session.Manifest?.Nodes;
+        if (nodes is { Count: > 0 })
+        {
+            Widgets.SectionLabel("SCENE", (int)x, (int)y);
+            y += 20f;
+            const int maxSceneLines = 4;
+            int shown = 0;
+            foreach (SceneNode node in nodes)
+            {
+                if (shown >= maxSceneLines)
+                {
+                    break;
+                }
+
+                string line = string.IsNullOrWhiteSpace(node.Name)
+                    ? NodeBehaviorTypes.Describe(node.Behavior)
+                    : node.Name + " - " + NodeBehaviorTypes.Describe(node.Behavior);
+                DrawClippedText(line, (int)x, (int)y, (int)width, 13, new Color((byte)168, (byte)188, (byte)218, (byte)230));
+                y += 17f;
+                shown++;
+            }
+
+            y += 12f;
+        }
+
         Widgets.SectionLabel("EXPORT", (int)x, (int)y);
         y += 20f;
         bool canExport = session.IsRawImport && !string.IsNullOrWhiteSpace(session.RawModelPath);
@@ -204,10 +232,34 @@ public sealed class ControlPanel
 
         y += 34f + 5f;
         string exportNote = canExport
-            ? "Saves next to the source model"
+            ? (session.IsLocalAssetSource
+                ? "Saves next to source (local_assets, untracked)"
+                : "Saves next to the source model")
             : "Available for raw .glb / .obj imports only";
-        Raylib.DrawText(exportNote, (int)x, (int)y, 13, new Color((byte)132, (byte)152, (byte)184, (byte)225));
+        DrawClippedText(exportNote, (int)x, (int)y, (int)width, 13, new Color((byte)132, (byte)152, (byte)184, (byte)225));
 
         return actions;
+    }
+
+    private static void DrawClippedText(string text, int x, int y, int maxWidth, int fontSize, Color color)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        if (Raylib.MeasureText(text, fontSize) <= maxWidth)
+        {
+            Raylib.DrawText(text, x, y, fontSize, color);
+            return;
+        }
+
+        int length = text.Length;
+        while (length > 1 && Raylib.MeasureText(text[..length] + "...", fontSize) > maxWidth)
+        {
+            length--;
+        }
+
+        Raylib.DrawText(text[..length] + "...", x, y, fontSize, color);
     }
 }
