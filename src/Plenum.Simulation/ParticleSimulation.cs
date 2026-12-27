@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using Plenum.Core.Geometry;
 using Plenum.Core.Vessel;
+using Plenum.Simulation.Backends;
 using Plenum.Simulation.Config;
 using Plenum.Simulation.Noise;
 using Plenum.Simulation.Particles;
@@ -15,21 +16,25 @@ namespace Plenum.Simulation;
 /// Owns the particle field, vessel rig, curl field, and solver for one vessel form factor.
 /// Call <see cref="Advance"/> once per rendered frame with the frame's pointer input.
 /// </summary>
-public sealed class ParticleSimulation
+public sealed class ParticleSimulation : IDisposable
 {
     private float _accumulator;
-    private ParticleSolver _solver;
+    private readonly IParticleBackend _backend;
     private MeshCollisionScene? _meshScene;
-    private readonly IReadOnlyList<IForceField>? _extraFields;
+    private bool _disposed;
 
-    public ParticleSimulation(VesselSpec vessel, SimulationConfig config, IReadOnlyList<IForceField>? extraFields = null)
-        : this(vessel, config, extraFields, validate: true)
+    public ParticleSimulation(
+        VesselSpec vessel,
+        SimulationConfig config,
+        IReadOnlyList<IForceField>? extraFields = null,
+        IParticleBackend? backend = null)
+        : this(vessel, config, extraFields, backend, validate: true)
     {
     }
 
     /// <summary>Test constructor that accepts particle counts below the public minimum.</summary>
     internal ParticleSimulation(VesselSpec vessel, SimulationConfig config, bool testSizedField)
-        : this(vessel, config, null, validate: !testSizedField)
+        : this(vessel, config, null, null, validate: !testSizedField)
     {
     }
 
@@ -37,6 +42,7 @@ public sealed class ParticleSimulation
         VesselSpec vessel,
         SimulationConfig config,
         IReadOnlyList<IForceField>? extraFields,
+        IParticleBackend? backend,
         bool validate)
     {
         ArgumentNullException.ThrowIfNull(vessel);
@@ -44,11 +50,10 @@ public sealed class ParticleSimulation
 
         Vessel = vessel;
         Rig = new VesselRig(vessel);
-        _extraFields = extraFields;
+        _backend = backend ?? new CpuParticleBackend(extraFields);
         Config = null!;
         Field = null!;
         Noise = null!;
-        _solver = null!;
         if (validate)
         {
             Reset(config);
@@ -58,6 +63,10 @@ public sealed class ParticleSimulation
             ResetForTests(config);
         }
     }
+
+    public SimulationBackendStatus BackendStatus => _backend.Status;
+
+    public string? BackendUnavailableReason => _backend.UnavailableReason;
 
     public VesselSpec Vessel { get; }
 
@@ -86,7 +95,7 @@ public sealed class ParticleSimulation
     public void SetCollisionScene(IReadOnlyList<CollisionMesh>? meshes)
     {
         _meshScene = MeshCollisionScene.Create(meshes);
-        _solver?.SetCollisionScene(_meshScene);
+        _backend.SetCollisionScene(_meshScene);
     }
 
     /// <summary>
@@ -96,7 +105,7 @@ public sealed class ParticleSimulation
     public void SetCollisionField(IReadOnlyList<CollisionMesh>? meshes, SignedDistanceField? field)
     {
         _meshScene = MeshCollisionScene.CreateWithField(meshes, field);
-        _solver?.SetCollisionScene(_meshScene);
+        _backend.SetCollisionScene(_meshScene);
     }
 
     /// <summary>Rebuilds particles, curl field, and rig for the supplied configuration (clamped to valid ranges).</summary>
@@ -122,7 +131,8 @@ public sealed class ParticleSimulation
         Field = new ParticleField(config.ParticleCount);
         ParticleInitializer.Initialize(Field, config, Vessel);
         Noise = new CurlNoiseField(config, Vessel);
-        _solver = new ParticleSolver(config, Vessel, Noise, _meshScene, _extraFields);
+        _backend.Load(Field, config, Vessel, Noise);
+        _backend.SetCollisionScene(_meshScene);
         Rig.Reset();
         SimulationTime = 0f;
         _accumulator = 0f;
@@ -165,7 +175,7 @@ public sealed class ParticleSimulation
             SimulationTime += h;
 
             stepStart = Stopwatch.GetTimestamp();
-            _solver.Step(
+            _backend.Step(
                 Field,
                 Rig.Pose,
                 Rig.LinearVelocity,
@@ -179,6 +189,11 @@ public sealed class ParticleSimulation
             steps++;
         }
 
+        if (steps > 0)
+        {
+            _backend.SyncToField(Field);
+        }
+
         LastStepMilliseconds = steps > 0 ? (float)(stepTicks * 1000d / Stopwatch.Frequency) : 0f;
         LastSubsteps = steps;
 
@@ -189,5 +204,16 @@ public sealed class ParticleSimulation
         }
 
         return steps;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _backend.Dispose();
     }
 }

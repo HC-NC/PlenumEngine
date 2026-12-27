@@ -5,6 +5,7 @@ using System.Numerics;
 using Plenum.App.Input;
 using Plenum.App.Workflow;
 using Plenum.Core.Scene;
+using Plenum.Simulation.Backends;
 using Plenum.Simulation.Config;
 using Raylib_cs;
 
@@ -20,6 +21,7 @@ public enum ControlPanelAction
     PauseToggled = 8,
     RigTuningChanged = 16,
     ExportRequested = 32,
+    BackendChanged = 64,
 }
 
 /// <summary>Right-hand control surface: presets, particle count, pause/reset, tuning, and export.</summary>
@@ -27,7 +29,7 @@ public sealed class ControlPanel
 {
     public const float PanelWidth = 312f;
     public const float PanelMargin = 18f;
-    public const float PanelHeight = 600f;
+    public const float PanelHeight = 700f;
 
     public static Rectangle GetBounds(int viewportWidth, int viewportHeight)
     {
@@ -148,6 +150,37 @@ public sealed class ControlPanel
 
         y += actionHeight + 14f;
 
+        Widgets.SectionLabel("BACKEND", (int)x, (int)y);
+        y += 20f;
+        float backendWidth = (width - buttonGap * 2f) / 3f;
+        DrawBackendButton(ui, state, SimulationBackendKind.Auto, "Auto", x, y, backendWidth, actionHeight, ref actions);
+        DrawBackendButton(
+            ui,
+            state,
+            SimulationBackendKind.Gpu,
+            "GPU",
+            x + backendWidth + buttonGap,
+            y,
+            backendWidth,
+            actionHeight,
+            ref actions);
+        DrawBackendButton(
+            ui,
+            state,
+            SimulationBackendKind.Cpu,
+            "CPU",
+            x + (backendWidth + buttonGap) * 2f,
+            y,
+            backendWidth,
+            actionHeight,
+            ref actions);
+        y += actionHeight + 6f;
+        string backendStatus = string.IsNullOrWhiteSpace(state.BackendDetail)
+            ? "Active: " + state.ActiveBackend
+            : "Active: " + state.ActiveBackend + " - " + state.BackendDetail;
+        DrawClippedText(backendStatus, (int)x, (int)y, (int)width, 13, new Color((byte)148, (byte)170, (byte)204, (byte)230));
+        y += 18f + 14f;
+
         Widgets.SectionLabel("TUNING", (int)x, (int)y);
         y += 20f;
         float swirl = state.SwirlGain;
@@ -239,6 +272,25 @@ public sealed class ControlPanel
         DrawClippedText(exportNote, (int)x, (int)y, (int)width, 13, new Color((byte)132, (byte)152, (byte)184, (byte)225));
 
         return actions;
+    }
+
+    private static void DrawBackendButton(
+        ImmediateUi ui,
+        AppState state,
+        SimulationBackendKind kind,
+        string label,
+        float x,
+        float y,
+        float width,
+        float height,
+        ref ControlPanelAction actions)
+    {
+        bool active = state.SimulationBackend == kind;
+        if (Widgets.Button(ui, "backend:" + kind, new Rectangle(x, y, width, height), label, active: active) && !active)
+        {
+            state.SimulationBackend = kind;
+            actions |= ControlPanelAction.BackendChanged;
+        }
     }
 
     private static void DrawClippedText(string text, int x, int y, int maxWidth, int fontSize, Color color)

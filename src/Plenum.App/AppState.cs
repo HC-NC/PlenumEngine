@@ -1,6 +1,7 @@
 using System;
 using Plenum.App.Input;
 using Plenum.Core.Vessel;
+using Plenum.Simulation.Backends;
 using Plenum.Simulation.Config;
 
 namespace Plenum.App;
@@ -19,6 +20,15 @@ public sealed class AppState
     public SimulationPreset Preset { get; set; } = SimulationPresets.Snowfall;
 
     public int ParticleCount { get; set; } = DefaultParticleCount;
+
+    /// <summary>Requested simulation backend (Auto / GPU / CPU).</summary>
+    public SimulationBackendKind SimulationBackend { get; set; } = SimulationBackendKind.Auto;
+
+    /// <summary>Backend actually running the simulation after capability checks.</summary>
+    public SimulationBackendStatus ActiveBackend { get; set; } = SimulationBackendStatus.Cpu;
+
+    /// <summary>Capability summary shown under the backend selector and in the HUD.</summary>
+    public string BackendDetail { get; set; } = "";
 
     public float SwirlGain
     {

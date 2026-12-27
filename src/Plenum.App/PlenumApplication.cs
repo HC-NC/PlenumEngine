@@ -11,9 +11,12 @@ using Plenum.Core.Geometry;
 using Plenum.Core.Vessel;
 using Plenum.Render;
 using Plenum.Render.Camera;
+using Plenum.Render.Compute;
 using Plenum.Render.Scene;
 using Plenum.Simulation;
+using Plenum.Simulation.Backends;
 using Plenum.Simulation.Config;
+using Plenum.Simulation.Particles;
 using Plenum.Simulation.Vessel;
 using Raylib_cs;
 
@@ -45,6 +48,10 @@ public sealed class PlenumApplication
     private Task<SignedDistanceField?>? _fieldBuildTask;
     private BuildProgress? _fieldProgress;
     private IReadOnlyList<CollisionMesh>? _fieldBuildMeshes;
+    private GpuCapabilities _gpuCapabilities = null!;
+    private SimulationBackendFactory _backendFactory = null!;
+    private IReadOnlyList<CollisionMesh>? _collisionMeshes;
+    private SignedDistanceField? _collisionField;
 
     public void Run(string[] args)
     {
@@ -60,6 +67,8 @@ public sealed class PlenumApplication
 
         try
         {
+            _gpuCapabilities = GpuCapabilities.Probe();
+            _backendFactory = new SimulationBackendFactory(_gpuCapabilities);
             _camera = new OrbitCamera((float)Raylib.GetScreenWidth() / Math.Max(1, Raylib.GetScreenHeight()));
             _renderer = new SceneRenderer(_renderSettings);
             StartSession(SceneSession.CreateDefault(_state.Vessel, _state.Preset, _state.ParticleCount));
@@ -78,6 +87,7 @@ public sealed class PlenumApplication
         finally
         {
             _vesselChooser.Pending?.Dispose();
+            _simulation?.Dispose();
             _renderer?.Dispose();
             _session?.Dispose();
             if (Raylib.IsWindowReady())
@@ -89,6 +99,10 @@ public sealed class PlenumApplication
 
     private void StartSession(SceneSession session)
     {
+        CancelCollisionBuild();
+        _simulation?.Dispose();
+        _collisionMeshes = null;
+        _collisionField = null;
         _session?.Dispose();
         _session = session;
         _baseConfig = session.BaseConfig;
@@ -97,13 +111,59 @@ public sealed class PlenumApplication
         _state.ParticleCount = session.BaseConfig.ParticleCount;
         _state.SwirlGain = session.BaseConfig.Rig.SwirlGain;
 
-        _simulation = new ParticleSimulation(session.Vessel, BuildConfig());
+        _simulation = CreateSimulation();
         _renderer.SetVessel(session.Vessel);
         _renderer.SetScene(session.RenderScene);
         _drag.Cancel();
         _ui.CancelInteractions();
         Raylib.SetWindowTitle($"Plenum - {session.DisplayName}");
         BeginCollisionBuild(session);
+    }
+
+    private ParticleSimulation CreateSimulation()
+    {
+        ResolvedSimulationBackend resolved = _backendFactory.Resolve(_state.SimulationBackend);
+        _state.ActiveBackend = resolved.Status;
+        _state.BackendDetail = _backendFactory.Capabilities.Summary;
+        if (resolved.Notice is not null)
+        {
+            _toasts.Show(resolved.Notice, ToastKind.Warning, 5f);
+        }
+
+        var simulation = new ParticleSimulation(_session.Vessel, BuildConfig(), null, resolved.Backend);
+        if (_collisionMeshes is not null)
+        {
+            simulation.SetCollisionField(_collisionMeshes, _collisionField);
+        }
+
+        return simulation;
+    }
+
+    private void SwitchBackend()
+    {
+        ParticleSimulation previous = _simulation;
+        ParticleSimulation next = CreateSimulation();
+        CopyParticleState(previous.Field, next.Field);
+        _simulation = next;
+        previous.Dispose();
+        _drag.Cancel();
+        _toasts.Show($"Backend: {_state.ActiveBackend} ({_state.BackendDetail}).", ToastKind.Info, 3f);
+    }
+
+    private static void CopyParticleState(ParticleField source, ParticleField target)
+    {
+        int length = Math.Min(source.Capacity, target.Capacity);
+        Array.Copy(source.X, target.X, length);
+        Array.Copy(source.Y, target.Y, length);
+        Array.Copy(source.Z, target.Z, length);
+        Array.Copy(source.Vx, target.Vx, length);
+        Array.Copy(source.Vy, target.Vy, length);
+        Array.Copy(source.Vz, target.Vz, length);
+        Array.Copy(source.Size, target.Size, length);
+        Array.Copy(source.Phase, target.Phase, length);
+        Array.Copy(source.TintR, target.TintR, length);
+        Array.Copy(source.TintG, target.TintG, length);
+        Array.Copy(source.TintB, target.TintB, length);
     }
 
     private void BeginCollisionBuild(SceneSession session)
@@ -155,6 +215,8 @@ public sealed class PlenumApplication
         try
         {
             SignedDistanceField? field = task.GetAwaiter().GetResult();
+            _collisionMeshes = meshes;
+            _collisionField = field;
             _simulation.SetCollisionField(meshes, field);
             if (field is null)
             {
@@ -163,6 +225,8 @@ public sealed class PlenumApplication
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            _collisionMeshes = meshes;
+            _collisionField = null;
             _simulation.SetCollisionField(meshes, null);
             _toasts.Show($"Collision field failed: {ex.Message}", ToastKind.Warning, 5f);
         }
@@ -419,6 +483,11 @@ public sealed class PlenumApplication
             _simulation.UpdateRig(BuildRigConfig());
         }
 
+        if ((actions & ControlPanelAction.BackendChanged) != 0)
+        {
+            SwitchBackend();
+        }
+
         if ((actions & ControlPanelAction.ExportRequested) != 0)
         {
             _exportRequested = true;
@@ -462,6 +531,7 @@ public sealed class PlenumApplication
                 _simulation.LastStepMilliseconds,
                 _simulation.LastSubsteps,
                 _simulation.Field.Count,
+                $"{_state.ActiveBackend} {_state.BackendDetail}",
                 _performance);
         }
 

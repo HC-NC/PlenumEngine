@@ -83,6 +83,7 @@ public static class PerformanceHud
         float simMilliseconds,
         int substeps,
         int particleCount,
+        string backendLabel,
         PerformanceMetrics metrics)
     {
         ArgumentNullException.ThrowIfNull(metrics);
@@ -97,6 +98,7 @@ public static class PerformanceHud
                 metrics.SimPeakMs,
                 substeps),
             string.Format(CultureInfo.InvariantCulture, "particles {0:N0}", particleCount),
+            "backend " + backendLabel,
             string.Format(
                 CultureInfo.InvariantCulture,
                 "CPU {0:0}%   RAM {1:0} MB",
