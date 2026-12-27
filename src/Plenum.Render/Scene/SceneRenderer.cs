@@ -5,6 +5,7 @@ using Plenum.Render.Camera;
 using Plenum.Render.Gl;
 using Plenum.Render.Lighting;
 using Plenum.Render.Meshes;
+using Plenum.Render.Passes;
 using Plenum.Render.Shaders;
 using Plenum.Simulation.Vessel;
 using Raylib_cs;
@@ -12,7 +13,8 @@ using Raylib_cs;
 namespace Plenum.Render.Scene;
 
 /// <summary>
-/// Renders the sky, vessel base plate, and two-pass glass shell. Call inside BeginDrawing/EndDrawing.
+/// Renders the sky, vessel base plate, glass shell, bloom, and composite output.
+/// Call inside Raylib BeginDrawing/EndDrawing.
 /// </summary>
 public sealed class SceneRenderer : IDisposable
 {
@@ -20,10 +22,14 @@ public sealed class SceneRenderer : IDisposable
     private readonly ShaderProgram _skyShader;
     private readonly ShaderProgram _glassShader;
     private readonly ShaderProgram _litShader;
+    private readonly BloomPass _bloomPass;
+    private readonly CompositePass _compositePass;
     private readonly uint _fullscreenVao;
 
     private GpuMesh? _glassMesh;
     private GpuMesh? _baseMesh;
+    private SceneTarget? _sceneTarget;
+    private BloomChain? _bloomChain;
     private VesselSpec _vessel = new();
     private bool _disposed;
 
@@ -34,6 +40,8 @@ public sealed class SceneRenderer : IDisposable
         _glassShader = new ShaderProgram("glass.vs", "glass.fs");
         _litShader = new ShaderProgram("lit.vs", "lit.fs");
         _fullscreenVao = Rlgl.LoadVertexArray();
+        _bloomPass = new BloomPass(_fullscreenVao);
+        _compositePass = new CompositePass(_fullscreenVao);
     }
 
     public RenderSettings Settings => _settings;
@@ -65,7 +73,15 @@ public sealed class SceneRenderer : IDisposable
             throw new InvalidOperationException("SetVessel must be called before drawing.");
         }
 
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        EnsureTargets(width, height);
         GlState.FlushBatch();
+
+        _sceneTarget!.Begin();
         Raylib.ClearBackground(new Color(6, 8, 13, 255));
 
         DrawSky(camera, width, height);
@@ -74,7 +90,14 @@ public sealed class SceneRenderer : IDisposable
         DrawOpaqueBase(camera, model);
         DrawGlass(camera, model, backFaces: true);
         DrawGlass(camera, model, backFaces: false);
+        _sceneTarget.End();
 
+        if (_settings.BloomEnabled)
+        {
+            _bloomPass.Run(_sceneTarget, _bloomChain!, _settings);
+        }
+
+        _compositePass.Draw(_sceneTarget, _bloomChain, _settings, width, height);
         GlState.ResetForOverlay();
     }
 
@@ -88,10 +111,30 @@ public sealed class SceneRenderer : IDisposable
         _disposed = true;
         _glassMesh?.Dispose();
         _baseMesh?.Dispose();
+        _sceneTarget?.Dispose();
+        _bloomChain?.Dispose();
+        _bloomPass.Dispose();
+        _compositePass.Dispose();
         _skyShader.Dispose();
         _glassShader.Dispose();
         _litShader.Dispose();
         Rlgl.UnloadVertexArray(_fullscreenVao);
+    }
+
+    private void EnsureTargets(int width, int height)
+    {
+        if (_sceneTarget is null)
+        {
+            _sceneTarget = new SceneTarget(width, height);
+            _bloomChain = new BloomChain(width, height);
+            return;
+        }
+
+        if (_sceneTarget.Width != width || _sceneTarget.Height != height)
+        {
+            _sceneTarget.Resize(width, height);
+            _bloomChain!.Resize(width, height);
+        }
     }
 
     private void DrawSky(OrbitCamera camera, int width, int height)
