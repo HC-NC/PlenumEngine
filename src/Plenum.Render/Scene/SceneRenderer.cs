@@ -82,15 +82,29 @@ public sealed class SceneRenderer : IDisposable
     }
 
     public void Draw(OrbitCamera camera, in VesselPose pose, int width, int height) =>
-        DrawCore(camera, pose, null, width, height);
+        DrawCore(camera, pose, null, 0, 0, width, height);
 
     public void Draw(OrbitCamera camera, in ParticleSnapshot snapshot, int width, int height) =>
-        DrawCore(camera, snapshot.Pose, snapshot.Field, width, height);
+        DrawCore(
+            camera,
+            snapshot.Pose,
+            snapshot.Field,
+            snapshot.GpuVertexBufferId,
+            snapshot.GpuVertexCount,
+            width,
+            height);
 
     public void DrawFrame(OrbitCamera camera, in VesselPose pose, int width, int height) =>
-        DrawCore(camera, pose, null, width, height);
+        DrawCore(camera, pose, null, 0, 0, width, height);
 
-    private void DrawCore(OrbitCamera camera, in VesselPose pose, ParticleField? particles, int width, int height)
+    private void DrawCore(
+        OrbitCamera camera,
+        in VesselPose pose,
+        ParticleField? particles,
+        uint gpuVertexBufferId,
+        int gpuVertexCount,
+        int width,
+        int height)
     {
         ArgumentNullException.ThrowIfNull(camera);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -119,9 +133,16 @@ public sealed class SceneRenderer : IDisposable
         DrawGlass(camera, model, backFaces: true);
         DrawModels(camera, model, transparentPass: true, time);
 
-        if (particles is not null && _settings.ShowParticles)
+        if (_settings.ShowParticles)
         {
-            _particlePass.Draw(particles, camera, time, _settings);
+            if (gpuVertexBufferId != 0 && gpuVertexCount > 0)
+            {
+                _particlePass.DrawFromBuffer(gpuVertexBufferId, gpuVertexCount, camera, time, _settings);
+            }
+            else if (particles is not null)
+            {
+                _particlePass.Draw(particles, camera, time, _settings);
+            }
         }
 
         DrawGlass(camera, model, backFaces: false);

@@ -11,8 +11,8 @@ public readonly record struct ResolvedSimulationBackend(
 
 /// <summary>
 /// Chooses a particle backend from the user's preference and the probed OpenGL capabilities.
-/// The transform-feedback backend is not wired up yet, so a GPU-capable context still falls back
-/// to CPU with an explicit notice until that backend lands.
+/// When Transform Feedback is supported, the GPU backend is constructed directly and any shader
+/// or context failure falls back to CPU with a notice.
 /// </summary>
 public sealed class SimulationBackendFactory
 {
@@ -34,10 +34,17 @@ public sealed class SimulationBackendFactory
 
         if (choice.Status == SimulationBackendStatus.Gpu)
         {
-            string? notice = requested == SimulationBackendKind.Gpu
-                ? "GPU transform-feedback backend is not available in this build; using CPU."
-                : null;
-            return new ResolvedSimulationBackend(new CpuParticleBackend(), SimulationBackendStatus.Cpu, notice);
+            try
+            {
+                return new ResolvedSimulationBackend(new GpuParticleBackend(), SimulationBackendStatus.Gpu, null);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return new ResolvedSimulationBackend(
+                    new CpuParticleBackend(),
+                    SimulationBackendStatus.Cpu,
+                    $"GPU backend failed ({ex.Message}); using CPU.");
+            }
         }
 
         return new ResolvedSimulationBackend(new CpuParticleBackend(), SimulationBackendStatus.Cpu, choice.FallbackReason);

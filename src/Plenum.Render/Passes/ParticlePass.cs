@@ -1,5 +1,6 @@
 using System;
 using Plenum.Render.Camera;
+using Plenum.Render.Compute;
 using Plenum.Render.Gl;
 using Plenum.Render.Shaders;
 using Plenum.Simulation.Particles;
@@ -8,25 +9,31 @@ using Raylib_cs;
 namespace Plenum.Render.Passes;
 
 /// <summary>
-/// Draws every particle as a camera-facing additive billboard using GPU instancing. Particle columns
-/// are uploaded straight from the simulation's structure-of-arrays storage as scalar instanced attributes.
+/// Draws every particle as a camera-facing additive billboard using GPU instancing. CPU fields are
+/// uploaded as scalar instanced attributes; GPU-backend particles are drawn straight from the
+/// transform-feedback vertex buffer with no readback.
 /// </summary>
 public sealed unsafe class ParticlePass : IDisposable
 {
     private const int FloatType = 0x1406;
     private const int AttributeCount = 11;
     private const int VertexCount = 6;
+    private const int GpuStrideBytes = 48;
 
     private readonly ShaderProgram _shader;
+    private readonly ShaderProgram _gpuShader;
     private readonly uint[] _vertexBuffers = new uint[AttributeCount];
 
     private uint _vaoId;
+    private uint _gpuVao;
+    private uint _gpuVaoBufferId;
     private int _capacity;
     private bool _disposed;
 
     public ParticlePass()
     {
         _shader = new ShaderProgram("particle.vs", "particle.fs");
+        _gpuShader = new ShaderProgram("particle_gpu.vs", "particle.fs");
     }
 
     public void Draw(ParticleField field, OrbitCamera camera, float timeSeconds, RenderSettings settings)
@@ -44,23 +51,37 @@ public sealed unsafe class ParticlePass : IDisposable
         EnsureBuffers(field);
         Upload(field);
 
-        GlState.SetDepthTest(true);
-        GlState.SetDepthMask(false);
-        GlState.SetCullEnabled(false);
-        GlState.SetBlendEnabled(true);
-        GlState.SetBlendFactors(GlState.BlendOne, GlState.BlendOne, GlState.BlendFuncAdd);
-
-        _shader.Set("uView", camera.ViewMatrix);
-        _shader.Set("uProjection", camera.ProjectionMatrix);
-        _shader.Set("uCameraRight", camera.Right);
-        _shader.Set("uCameraUp", camera.Up);
-        _shader.Set("uTime", timeSeconds);
-        _shader.Set("uSizeScale", settings.ParticleSizeScale);
-        _shader.Set("uIntensity", settings.ParticleIntensity);
-        _shader.Use();
+        SetDrawState();
+        SetParticleUniforms(_shader, camera, timeSeconds, settings);
 
         GlState.BindVertexArray(_vaoId);
         GlState.DrawArraysInstanced(0, VertexCount, field.Count);
+        GlState.UnbindVertexArray();
+    }
+
+    /// <summary>Draws directly from a GPU backend particle buffer (interleaved 48-byte particles).</summary>
+    public void DrawFromBuffer(
+        uint vertexBufferId,
+        int particleCount,
+        OrbitCamera camera,
+        float timeSeconds,
+        RenderSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(camera);
+        ArgumentNullException.ThrowIfNull(settings);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (vertexBufferId == 0 || particleCount <= 0)
+        {
+            return;
+        }
+
+        EnsureGpuVao(vertexBufferId);
+        SetDrawState();
+        SetParticleUniforms(_gpuShader, camera, timeSeconds, settings);
+
+        GlState.BindVertexArray(_gpuVao);
+        GlState.DrawArraysInstanced(0, VertexCount, particleCount);
         GlState.UnbindVertexArray();
     }
 
@@ -73,7 +94,74 @@ public sealed unsafe class ParticlePass : IDisposable
 
         _disposed = true;
         ReleaseBuffers();
+        ReleaseGpuVao();
         _shader.Dispose();
+        _gpuShader.Dispose();
+    }
+
+    private static void SetDrawState()
+    {
+        GlState.SetDepthTest(true);
+        GlState.SetDepthMask(false);
+        GlState.SetCullEnabled(false);
+        GlState.SetBlendEnabled(true);
+        GlState.SetBlendFactors(GlState.BlendOne, GlState.BlendOne, GlState.BlendFuncAdd);
+    }
+
+    private static void SetParticleUniforms(ShaderProgram shader, OrbitCamera camera, float timeSeconds, RenderSettings settings)
+    {
+        shader.Set("uView", camera.ViewMatrix);
+        shader.Set("uProjection", camera.ProjectionMatrix);
+        shader.Set("uCameraRight", camera.Right);
+        shader.Set("uCameraUp", camera.Up);
+        shader.Set("uTime", timeSeconds);
+        shader.Set("uSizeScale", settings.ParticleSizeScale);
+        shader.Set("uIntensity", settings.ParticleIntensity);
+        shader.Use();
+    }
+
+    private void EnsureGpuVao(uint vertexBufferId)
+    {
+        if (_gpuVao != 0 && _gpuVaoBufferId == vertexBufferId)
+        {
+            return;
+        }
+
+        ReleaseGpuVao();
+        uint vao = 0;
+        Gl33.GenVertexArrays(1, &vao);
+        Gl33.BindVertexArray(vao);
+        Gl33.BindBuffer(Gl33.GlArrayBuffer, vertexBufferId);
+        for (uint attribute = 0; attribute < 3; attribute++)
+        {
+            Gl33.EnableVertexAttribArray(attribute);
+            Gl33.VertexAttribPointer(
+                attribute,
+                4,
+                Gl33.GlFloat,
+                0,
+                GpuStrideBytes,
+                (void*)(attribute * 4 * sizeof(float)));
+            Gl33.VertexAttribDivisor(attribute, 1);
+        }
+
+        Gl33.BindVertexArray(0);
+        Gl33.BindBuffer(Gl33.GlArrayBuffer, 0);
+        Rlgl.DisableVertexArray();
+        Rlgl.DisableVertexBuffer();
+        _gpuVao = vao;
+        _gpuVaoBufferId = vertexBufferId;
+    }
+
+    private void ReleaseGpuVao()
+    {
+        if (_gpuVao != 0)
+        {
+            uint vao = _gpuVao;
+            Gl33.DeleteVertexArrays(1, &vao);
+            _gpuVao = 0;
+            _gpuVaoBufferId = 0;
+        }
     }
 
     private void EnsureBuffers(ParticleField field)

@@ -148,14 +148,18 @@ public sealed class PlenumApplication
     private void SwitchBackend()
     {
         ParticleSimulation previous = _simulation;
-        ParticleSimulation next = CreateSimulation();
+        int previousCount = previous.Field.Count;
         previous.SyncToField();
+        ParticleSimulation next = CreateSimulation();
         CopyParticleState(previous.Field, next.Field);
         _state.ParticleCount = next.Field.Count;
         _simulation = next;
         previous.Dispose();
         _drag.Cancel();
-        _toasts.Show($"Backend: {_state.ActiveBackend} ({_state.BackendDetail}).", ToastKind.Info, 3f);
+        string clampNote = next.Field.Count < previousCount
+            ? $" (clamped to {next.Field.Count:N0} particles)"
+            : "";
+        _toasts.Show($"Backend: {_state.ActiveBackend} ({_state.BackendDetail}){clampNote}.", ToastKind.Info, 3f);
     }
 
     private static void CopyParticleState(ParticleField source, ParticleField target)
@@ -223,23 +227,37 @@ public sealed class PlenumApplication
         try
         {
             SignedDistanceField? field = task.GetAwaiter().GetResult();
-            _collisionMeshes = meshes;
-            _collisionField = field;
-            _simulation.SetCollisionField(meshes, field);
-            if (field is null)
-            {
-                _toasts.Show("Collision field unavailable; using exact mesh fallback.", ToastKind.Warning, 4f);
-            }
+            ApplyCollisionField(meshes, field, null);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            _collisionMeshes = meshes;
-            _collisionField = null;
-            _simulation.SetCollisionField(meshes, null);
-            _toasts.Show($"Collision field failed: {ex.Message}", ToastKind.Warning, 5f);
+            ApplyCollisionField(meshes, null, $"Collision field failed: {ex.Message}");
         }
 
         return false;
+    }
+
+    private void ApplyCollisionField(IReadOnlyList<CollisionMesh> meshes, SignedDistanceField? field, string? failureMessage)
+    {
+        _collisionMeshes = meshes;
+        _collisionField = field;
+        if (field is null)
+        {
+            string message = failureMessage ?? "Collision field unavailable";
+            if (_simulation.BackendStatus == SimulationBackendStatus.Gpu)
+            {
+                _state.SimulationBackend = SimulationBackendKind.Cpu;
+                _toasts.Show($"{message}; switching to CPU backend.", ToastKind.Warning, 5f);
+                SwitchBackend();
+                return;
+            }
+
+            _simulation.SetCollisionField(meshes, null);
+            _toasts.Show($"{message}; using exact mesh fallback.", ToastKind.Warning, 4f);
+            return;
+        }
+
+        _simulation.SetCollisionField(meshes, field);
     }
 
     private SimulationConfig BuildConfig()
@@ -509,6 +527,7 @@ public sealed class PlenumApplication
     {
         try
         {
+            _simulation.SyncToField();
             string path = PackageExporter.ExportRawImport(_session, _state.Preset, _state.ParticleCount, _state.SwirlGain);
             _toasts.Show($"Exported '{Path.GetFileName(path)}'.", ToastKind.Info, 6f);
         }
