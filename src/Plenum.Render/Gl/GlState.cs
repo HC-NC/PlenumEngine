@@ -72,8 +72,13 @@ public static class GlState
         }
     }
 
-    public static void SetBlendFactors(int sourceFactor, int destinationFactor, int equation) =>
+    public static void SetBlendFactors(int sourceFactor, int destinationFactor, int equation)
+    {
+        // rlSetBlendFactors only records the requested factors; switching to RL_BLEND_CUSTOM is
+        // what actually uploads them to OpenGL.
         Rlgl.SetBlendFactors(sourceFactor, destinationFactor, equation);
+        Rlgl.SetBlendMode(BlendMode.Custom);
+    }
 
     public static void UseShader(Shader shader) => Rlgl.EnableShader(shader.Id);
 

@@ -83,7 +83,9 @@ public sealed class ShaderProgram : IDisposable
         if (location >= 0)
         {
             Use();
-            Rlgl.SetUniformMatrix(location, value);
+            // System.Numerics matrices are row-vector/row-major; GLSL expects the transposed
+            // column-major form so shaders can multiply as uProjection * uView * world.
+            Rlgl.SetUniformMatrix(location, Matrix4x4.Transpose(value));
         }
     }
 
