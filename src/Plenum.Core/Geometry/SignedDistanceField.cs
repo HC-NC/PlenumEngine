@@ -62,6 +62,9 @@ public sealed class SignedDistanceField
 
     public int NodeCount => _distances.Length;
 
+    /// <summary>Raw node distances in X-fastest order (index = (z * SizeY + y) * SizeX + x), for GPU upload.</summary>
+    public ReadOnlySpan<float> Distances => _distances;
+
     /// <summary>
     /// Builds a distance field for the supplied meshes. <paramref name="progress"/> receives
     /// completion percentages in [0, 100] as Z slices finish.

@@ -35,6 +35,6 @@ public interface IParticleBackend : IDisposable
         Vector3 fluidAngularVelocity,
         float h);
 
-    /// <summary>Copies authoritative backend state back into the CPU field before reads/rendering.</summary>
+    /// <summary>Copies authoritative backend state back into the CPU field before backend switches or exports.</summary>
     void SyncToField(ParticleField field);
 }

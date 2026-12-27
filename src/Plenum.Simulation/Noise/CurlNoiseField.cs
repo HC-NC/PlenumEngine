@@ -59,6 +59,24 @@ public sealed class CurlNoiseField
 
     public float CalibrationRms => _calibrationRms;
 
+    /// <summary>World-space coordinate of grid node (0, 0, 0).</summary>
+    public float GridMin => _gridMin;
+
+    /// <summary>World-space spacing between adjacent grid nodes.</summary>
+    public float CellSize => _cellSize;
+
+    /// <summary>Incremented every time <see cref="Rebuild"/> runs so backends can detect stale grids.</summary>
+    public int Version { get; private set; }
+
+    /// <summary>Read-only X components of the velocity grid, X-fastest node order.</summary>
+    public ReadOnlySpan<float> GridUx => Ux;
+
+    /// <summary>Read-only Y components of the velocity grid, X-fastest node order.</summary>
+    public ReadOnlySpan<float> GridUy => Uy;
+
+    /// <summary>Read-only Z components of the velocity grid, X-fastest node order.</summary>
+    public ReadOnlySpan<float> GridUz => Uz;
+
     internal float[] Ux { get; }
 
     internal float[] Uy { get; }
@@ -68,6 +86,7 @@ public sealed class CurlNoiseField
     /// <summary>Rebuilds the grid for simulation time <paramref name="timeSeconds"/>.</summary>
     public void Rebuild(float timeSeconds)
     {
+        Version++;
         if (_curlSpeed <= 0f)
         {
             Array.Clear(Ux);

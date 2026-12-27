@@ -5,9 +5,17 @@ namespace Plenum.Simulation.Config;
 public sealed record SimulationConfig
 {
     public const int MinParticleCount = 20_000;
+
+    /// <summary>CPU backend particle ceiling.</summary>
     public const int MaxParticleCount = 50_000;
 
+    /// <summary>GPU backend particle ceiling.</summary>
+    public const int MaxGpuParticleCount = 500_000;
+
     public int ParticleCount { get; init; } = 30_000;
+
+    /// <summary>Upper bound for <see cref="ParticleCount"/>; 50k on CPU, up to 500k on the GPU backend.</summary>
+    public int ParticleCountLimit { get; init; } = MaxParticleCount;
 
     public int Seed { get; init; } = 1337;
 
@@ -51,9 +59,16 @@ public sealed record SimulationConfig
 
     public void Validate()
     {
-        if (ParticleCount < MinParticleCount || ParticleCount > MaxParticleCount)
+        if (ParticleCountLimit < MinParticleCount || ParticleCountLimit > MaxGpuParticleCount)
         {
-            throw new SimulationConfigException($"ParticleCount must be within [{MinParticleCount}, {MaxParticleCount}] (was {ParticleCount}).");
+            throw new SimulationConfigException(
+                $"ParticleCountLimit must be within [{MinParticleCount}, {MaxGpuParticleCount}] (was {ParticleCountLimit}).");
+        }
+
+        if (ParticleCount < MinParticleCount || ParticleCount > ParticleCountLimit)
+        {
+            throw new SimulationConfigException(
+                $"ParticleCount must be within [{MinParticleCount}, {ParticleCountLimit}] (was {ParticleCount}).");
         }
 
         ValidateParameters();
@@ -107,9 +122,11 @@ public sealed record SimulationConfig
     public SimulationConfig Clamp()
     {
         SimulationConfig d = new();
+        int limit = Math.Clamp(ParticleCountLimit, MinParticleCount, MaxGpuParticleCount);
         return new SimulationConfig
         {
-            ParticleCount = Math.Clamp(ParticleCount, MinParticleCount, MaxParticleCount),
+            ParticleCount = Math.Clamp(ParticleCount, MinParticleCount, limit),
+            ParticleCountLimit = limit,
             Seed = Seed,
             Gravity = ClampFinite(Gravity, 0f, 5f, d.Gravity),
             ParticleDragRate = ClampFinite(ParticleDragRate, 0.2f, 20f, d.ParticleDragRate),

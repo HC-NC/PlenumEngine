@@ -51,7 +51,7 @@ public sealed class BackendTests
     {
         SimulationBackendChoice choice = SimulationBackendSelector.Select(
             SimulationBackendKind.Auto,
-            gpuComputeSupported: false,
+            gpuSupported: false,
             "OpenGL 3.3 context");
 
         Assert.Equal(SimulationBackendStatus.Cpu, choice.Status);
@@ -63,7 +63,7 @@ public sealed class BackendTests
     {
         SimulationBackendChoice choice = SimulationBackendSelector.Select(
             SimulationBackendKind.Gpu,
-            gpuComputeSupported: false,
+            gpuSupported: false,
             "OpenGL 3.3 context");
 
         Assert.Equal(SimulationBackendStatus.Cpu, choice.Status);
@@ -74,9 +74,40 @@ public sealed class BackendTests
     [Fact]
     public void Selector_AutoPrefersGpuWhenSupported()
     {
-        SimulationBackendChoice choice = SimulationBackendSelector.Select(SimulationBackendKind.Auto, gpuComputeSupported: true);
+        SimulationBackendChoice choice = SimulationBackendSelector.Select(SimulationBackendKind.Auto, gpuSupported: true);
 
         Assert.Equal(SimulationBackendStatus.Gpu, choice.Status);
         Assert.Null(choice.FallbackReason);
+    }
+
+    [Fact]
+    public void Config_DefaultLimitClampsToCpuCap()
+    {
+        SimulationConfig config = new SimulationConfig { ParticleCount = 200_000 }.Clamp();
+
+        Assert.Equal(SimulationConfig.MaxParticleCount, config.ParticleCountLimit);
+        Assert.Equal(SimulationConfig.MaxParticleCount, config.ParticleCount);
+        config.Validate();
+    }
+
+    [Fact]
+    public void Config_GpuLimitAllowsHigherCountAndRejectsOverLimit()
+    {
+        SimulationConfig config = new SimulationConfig
+        {
+            ParticleCount = 200_000,
+            ParticleCountLimit = SimulationConfig.MaxGpuParticleCount,
+        }.Clamp();
+
+        Assert.Equal(200_000, config.ParticleCount);
+        Assert.Equal(SimulationConfig.MaxGpuParticleCount, config.ParticleCountLimit);
+        config.Validate();
+
+        var tooMany = new SimulationConfig
+        {
+            ParticleCount = SimulationConfig.MaxGpuParticleCount + 1,
+            ParticleCountLimit = SimulationConfig.MaxGpuParticleCount,
+        };
+        Assert.Throws<SimulationConfigException>(() => tooMany.Validate());
     }
 }

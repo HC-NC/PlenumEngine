@@ -104,6 +104,9 @@ public sealed class ControlPanel
         y += 20f;
         float particleValue = state.ParticleCount;
         string particleText = ((int)MathF.Round(particleValue)).ToString("N0", CultureInfo.InvariantCulture);
+        float maxParticleCount = state.ActiveBackend == SimulationBackendStatus.Gpu
+            ? SimulationConfig.MaxGpuParticleCount
+            : SimulationConfig.MaxParticleCount;
         SliderChange particleChange = Widgets.Slider(
             ui,
             "slider:particles",
@@ -111,7 +114,7 @@ public sealed class ControlPanel
             "Particle count",
             ref particleValue,
             SimulationConfig.MinParticleCount,
-            SimulationConfig.MaxParticleCount,
+            maxParticleCount,
             1000f,
             particleText);
         if ((particleChange & SliderChange.ValueChanged) != 0)

@@ -86,7 +86,21 @@ public sealed class ParticleSimulation : IDisposable
     /// <summary>Number of fixed substeps executed during the last <see cref="Advance"/> call.</summary>
     public int LastSubsteps { get; private set; }
 
-    public ParticleSnapshot Snapshot => new(Field, Rig.Pose, Vessel);
+    public ParticleSnapshot Snapshot
+    {
+        get
+        {
+            if (_backend is IGpuParticleBuffer gpu)
+            {
+                return new ParticleSnapshot(Field, Rig.Pose, Vessel, gpu.VertexBufferId, gpu.VertexCount);
+            }
+
+            return new ParticleSnapshot(Field, Rig.Pose, Vessel);
+        }
+    }
+
+    /// <summary>Copies authoritative backend state back into <see cref="Field"/> (needed before switching backends or exporting).</summary>
+    public void SyncToField() => _backend.SyncToField(Field);
 
     /// <summary>
     /// Sets the vessel-local collision geometry for imported models (already transformed into vessel space).
@@ -187,11 +201,6 @@ public sealed class ParticleSimulation : IDisposable
 
             _accumulator -= h;
             steps++;
-        }
-
-        if (steps > 0)
-        {
-            _backend.SyncToField(Field);
         }
 
         LastStepMilliseconds = steps > 0 ? (float)(stepTicks * 1000d / Stopwatch.Frequency) : 0f;

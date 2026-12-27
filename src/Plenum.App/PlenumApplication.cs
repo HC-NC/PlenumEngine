@@ -143,7 +143,9 @@ public sealed class PlenumApplication
     {
         ParticleSimulation previous = _simulation;
         ParticleSimulation next = CreateSimulation();
+        previous.SyncToField();
         CopyParticleState(previous.Field, next.Field);
+        _state.ParticleCount = next.Field.Count;
         _simulation = next;
         previous.Dispose();
         _drag.Cancel();
@@ -239,6 +241,9 @@ public sealed class PlenumApplication
         SimulationConfig config = _baseConfig with
         {
             ParticleCount = _state.ParticleCount,
+            ParticleCountLimit = _state.ActiveBackend == SimulationBackendStatus.Gpu
+                ? SimulationConfig.MaxGpuParticleCount
+                : SimulationConfig.MaxParticleCount,
             Rig = BuildRigConfig(),
         };
         return config.Clamp();

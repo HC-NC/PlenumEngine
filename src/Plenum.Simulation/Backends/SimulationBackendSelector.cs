@@ -7,12 +7,12 @@ public readonly record struct SimulationBackendChoice(SimulationBackendStatus St
 public static class SimulationBackendSelector
 {
     /// <summary>
-    /// Picks the backend for a preference. <c>Auto</c> falls back silently to CPU when GPU compute
-    /// is unavailable; an explicit <c>Gpu</c> request reports why it fell back.
+    /// Picks the backend for a preference. <c>Auto</c> falls back silently to CPU when the GPU
+    /// backend is unsupported; an explicit <c>Gpu</c> request reports why it fell back.
     /// </summary>
     public static SimulationBackendChoice Select(
         SimulationBackendKind requested,
-        bool gpuComputeSupported,
+        bool gpuSupported,
         string? gpuUnavailableReason = null)
     {
         if (requested == SimulationBackendKind.Cpu)
@@ -20,7 +20,7 @@ public static class SimulationBackendSelector
             return new SimulationBackendChoice(SimulationBackendStatus.Cpu, null);
         }
 
-        if (gpuComputeSupported)
+        if (gpuSupported)
         {
             return new SimulationBackendChoice(SimulationBackendStatus.Gpu, null);
         }
@@ -28,7 +28,7 @@ public static class SimulationBackendSelector
         if (requested == SimulationBackendKind.Gpu)
         {
             string reason = string.IsNullOrWhiteSpace(gpuUnavailableReason)
-                ? "compute shaders are not supported by this OpenGL context"
+                ? "Transform Feedback is not supported by this OpenGL context"
                 : gpuUnavailableReason;
             return new SimulationBackendChoice(
                 SimulationBackendStatus.Cpu,
