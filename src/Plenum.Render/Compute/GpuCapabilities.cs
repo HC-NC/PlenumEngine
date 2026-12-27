@@ -6,35 +6,28 @@ using Raylib_cs;
 namespace Plenum.Render.Compute;
 
 /// <summary>
-/// Runtime OpenGL capability probe for the compute-shader particle backend. Raylib creates an
-/// OpenGL 3.3 context by default; compute shaders and SSBOs require 4.3+, so the probe reports the
-/// actual context version and only declares support after loading the 4.3 entry points and
-/// compiling/linking a trivial compute shader.
+/// Runtime OpenGL capability probe for the transform-feedback particle backend. Raylib creates an
+/// OpenGL 3.3 Core context, which has Transform Feedback, 3D textures, and vertex-shader texture
+/// sampling but no compute shaders. Support is only declared after resolving the GL 3.3 entry
+/// points, linking a trivial transform-feedback program, and completing a one-point capture
+/// round-trip.
 /// </summary>
 public sealed unsafe class GpuCapabilities
 {
-    private const uint GlVendor = 0x1F00;
-    private const uint GlRenderer = 0x1F01;
-    private const uint GlVersion = 0x1F02;
-    private const uint GlComputeShader = 0x91B9;
-    private const uint GlCompileStatus = 0x8B81;
-    private const uint GlLinkStatus = 0x8B82;
-    private const uint GlInfoLogLength = 0x8B84;
-    private const uint GlMaxComputeWorkGroupCount = 0x91BE;
-    private const uint GlMaxComputeWorkGroupSize = 0x91BF;
-    private const uint GlMaxComputeWorkGroupInvocations = 0x90EB;
-    private const uint GlMaxShaderStorageBlockSize = 0x90DE;
-    private const uint GlMaxShaderStorageBufferBindings = 0x90DD;
+    private const string ProbeVertexSource =
+        "#version 330 core\n" +
+        "layout(location = 0) in vec4 aPos;\n" +
+        "out vec4 oPos;\n" +
+        "void main() { oPos = aPos * 2.0; }\n";
 
-    private const string ProbeComputeSource =
-        "#version 430 core\n" +
-        "layout(local_size_x = 1) in;\n" +
-        "layout(std430, binding = 0) buffer ProbeBuffer { float value; };\n" +
-        "void main() { value += 1.0; }\n";
+    private const string ProbeFragmentSource =
+        "#version 330 core\n" +
+        "out vec4 fragColor;\n" +
+        "void main() { fragColor = vec4(1.0); }\n";
 
-    public bool ComputeShaderSupported { get; private set; }
+    public bool TransformFeedbackSupported { get; private set; }
 
-    /// <summary>Human-readable reason compute shaders are unavailable, or null when supported.</summary>
+    /// <summary>Human-readable reason the GPU backend is unavailable, or null when supported.</summary>
     public string? UnavailableReason { get; private set; }
 
     /// <summary>Version reported by <see cref="Rlgl.GetVersion"/> for Raylib's GL backend.</summary>
@@ -50,23 +43,13 @@ public sealed unsafe class GpuCapabilities
 
     public int Minor { get; private set; }
 
-    public int MaxComputeWorkGroupInvocations { get; private set; }
+    public int Max3DTextureSize { get; private set; }
 
-    public int MaxComputeWorkGroupSizeX { get; private set; }
+    public int MaxTransformFeedbackInterleavedComponents { get; private set; }
 
-    public int MaxComputeWorkGroupSizeY { get; private set; }
+    public int MaxTransformFeedbackSeparateAttribs { get; private set; }
 
-    public int MaxComputeWorkGroupSizeZ { get; private set; }
-
-    public int MaxComputeWorkGroupCountX { get; private set; }
-
-    public int MaxComputeWorkGroupCountY { get; private set; }
-
-    public int MaxComputeWorkGroupCountZ { get; private set; }
-
-    public long MaxShaderStorageBlockSize { get; private set; }
-
-    public int MaxShaderStorageBufferBindings { get; private set; }
+    public int MaxVertexTextureImageUnits { get; private set; }
 
     /// <summary>Short status string for the control panel and performance HUD.</summary>
     public string Summary
@@ -80,13 +63,15 @@ public sealed unsafe class GpuCapabilities
 
             return string.Format(
                 CultureInfo.InvariantCulture,
-                ComputeShaderSupported ? "OpenGL {0}.{1} compute" : "OpenGL {0}.{1} (no compute)",
+                TransformFeedbackSupported
+                    ? "OpenGL {0}.{1} transform feedback"
+                    : "OpenGL {0}.{1} (no transform feedback)",
                 Major,
                 Minor);
         }
     }
 
-    public static unsafe GpuCapabilities Probe()
+    public static GpuCapabilities Probe()
     {
         var capabilities = new GpuCapabilities();
         if (!Raylib.IsWindowReady())
@@ -97,16 +82,15 @@ public sealed unsafe class GpuCapabilities
 
         capabilities.ContextVersion = Rlgl.GetVersion().ToString();
 
-        GlGetString? getString = GetProc<GlGetString>("glGetString");
-        if (getString is null)
+        if (!Gl33.TryLoad())
         {
-            capabilities.UnavailableReason = "glGetString entry point not available";
+            capabilities.UnavailableReason = Gl33.LoadError ?? "OpenGL 3.3 entry points unavailable";
             return capabilities;
         }
 
-        capabilities.VersionString = ReadString(getString, GlVersion);
-        capabilities.Renderer = ReadString(getString, GlRenderer);
-        capabilities.Vendor = ReadString(getString, GlVendor);
+        capabilities.VersionString = ReadString(Gl33.GlVersion);
+        capabilities.Renderer = ReadString(Gl33.GlRenderer);
+        capabilities.Vendor = ReadString(Gl33.GlVendor);
 
         if (!TryParseVersion(capabilities.VersionString, out int major, out int minor))
         {
@@ -117,142 +101,257 @@ public sealed unsafe class GpuCapabilities
         capabilities.Major = major;
         capabilities.Minor = minor;
 
-        if (major < 4 || (major == 4 && minor < 3))
+        if (major < 3 || (major == 3 && minor < 3))
         {
             capabilities.UnavailableReason =
-                $"OpenGL {major}.{minor} context (4.3+ required for compute shaders)";
+                $"OpenGL {major}.{minor} context (3.3+ required for transform feedback)";
             return capabilities;
         }
 
-        GlCreateShader? createShader = GetProc<GlCreateShader>("glCreateShader");
-        GlShaderSource? shaderSource = GetProc<GlShaderSource>("glShaderSource");
-        GlCompileShader? compileShader = GetProc<GlCompileShader>("glCompileShader");
-        GlGetShaderiv? getShaderiv = GetProc<GlGetShaderiv>("glGetShaderiv");
-        GlGetShaderInfoLog? getShaderInfoLog = GetProc<GlGetShaderInfoLog>("glGetShaderInfoLog");
-        GlDeleteShader? deleteShader = GetProc<GlDeleteShader>("glDeleteShader");
-        GlCreateProgram? createProgram = GetProc<GlCreateProgram>("glCreateProgram");
-        GlAttachShader? attachShader = GetProc<GlAttachShader>("glAttachShader");
-        GlLinkProgram? linkProgram = GetProc<GlLinkProgram>("glLinkProgram");
-        GlGetProgramiv? getProgramiv = GetProc<GlGetProgramiv>("glGetProgramiv");
-        GlGetProgramInfoLog? getProgramInfoLog = GetProc<GlGetProgramInfoLog>("glGetProgramInfoLog");
-        GlDeleteProgram? deleteProgram = GetProc<GlDeleteProgram>("glDeleteProgram");
+        int value = 0;
+        Gl33.GetIntegerv(Gl33.GlMax3DTextureSize, &value);
+        capabilities.Max3DTextureSize = value;
+        value = 0;
+        Gl33.GetIntegerv(Gl33.GlMaxTransformFeedbackInterleavedComponents, &value);
+        capabilities.MaxTransformFeedbackInterleavedComponents = value;
+        value = 0;
+        Gl33.GetIntegerv(Gl33.GlMaxTransformFeedbackSeparateAttribs, &value);
+        capabilities.MaxTransformFeedbackSeparateAttribs = value;
+        value = 0;
+        Gl33.GetIntegerv(Gl33.GlMaxVertexTextureImageUnits, &value);
+        capabilities.MaxVertexTextureImageUnits = value;
 
-        if (createShader is null || shaderSource is null || compileShader is null || getShaderiv is null ||
-            deleteShader is null || createProgram is null || attachShader is null || linkProgram is null ||
-            getProgramiv is null || deleteProgram is null)
+        if (capabilities.Max3DTextureSize < 2)
         {
-            capabilities.UnavailableReason = "OpenGL 4.3 compute shader entry points could not be resolved";
+            capabilities.UnavailableReason = "3D textures are not supported";
             return capabilities;
         }
 
-        string? failure = VerifyComputeShader(
-            createShader,
-            shaderSource,
-            compileShader,
-            getShaderiv,
-            getShaderInfoLog,
-            deleteShader,
-            createProgram,
-            attachShader,
-            linkProgram,
-            getProgramiv,
-            getProgramInfoLog,
-            deleteProgram);
+        if (capabilities.MaxTransformFeedbackInterleavedComponents < 12)
+        {
+            capabilities.UnavailableReason = "Transform Feedback supports fewer than 12 interleaved components";
+            return capabilities;
+        }
+
+        if (capabilities.MaxVertexTextureImageUnits < 2)
+        {
+            capabilities.UnavailableReason = "vertex shader needs at least two texture units for SDF and curl noise";
+            return capabilities;
+        }
+
+        string? failure = VerifyTransformFeedback();
         if (failure is not null)
         {
             capabilities.UnavailableReason = failure;
             return capabilities;
         }
 
-        ReadLimits(capabilities);
-        capabilities.ComputeShaderSupported = true;
+        capabilities.TransformFeedbackSupported = true;
         return capabilities;
     }
 
-    private static unsafe string? VerifyComputeShader(
-        GlCreateShader createShader,
-        GlShaderSource shaderSource,
-        GlCompileShader compileShader,
-        GlGetShaderiv getShaderiv,
-        GlGetShaderInfoLog? getShaderInfoLog,
-        GlDeleteShader deleteShader,
-        GlCreateProgram createProgram,
-        GlAttachShader attachShader,
-        GlLinkProgram linkProgram,
-        GlGetProgramiv getProgramiv,
-        GlGetProgramInfoLog? getProgramInfoLog,
-        GlDeleteProgram deleteProgram)
+    private static string? VerifyTransformFeedback()
     {
-        IntPtr sourcePtr = Marshal.StringToHGlobalAnsi(ProbeComputeSource);
-        uint shader = 0;
+        DrainErrors();
+
+        uint vertexShader = 0;
+        uint fragmentShader = 0;
         uint program = 0;
+        uint vao = 0;
+        uint inputBuffer = 0;
+        uint outputBuffer = 0;
+        uint feedback = 0;
+
         try
         {
-            byte* source = (byte*)sourcePtr;
-            shader = createShader(GlComputeShader);
-            if (shader == 0)
+            vertexShader = CompileShader(Gl33.GlVertexShader, ProbeVertexSource, out string vertexLog);
+            if (vertexShader == 0)
             {
-                return "glCreateShader(GL_COMPUTE_SHADER) returned 0";
+                return string.IsNullOrWhiteSpace(vertexLog)
+                    ? "trivial transform-feedback vertex shader failed to compile"
+                    : $"trivial transform-feedback vertex shader failed to compile: {vertexLog}";
             }
 
-            shaderSource(shader, 1, &source, null);
-            compileShader(shader);
-
-            int status = 0;
-            getShaderiv(shader, GlCompileStatus, &status);
-            if (status == 0)
+            fragmentShader = CompileShader(Gl33.GlFragmentShader, ProbeFragmentSource, out string fragmentLog);
+            if (fragmentShader == 0)
             {
-                string log = ReadShaderLog(getShaderInfoLog, getShaderiv, shader);
-                return string.IsNullOrWhiteSpace(log)
-                    ? "trivial compute shader failed to compile"
-                    : $"trivial compute shader failed to compile: {log}";
+                return string.IsNullOrWhiteSpace(fragmentLog)
+                    ? "trivial transform-feedback fragment shader failed to compile"
+                    : $"trivial transform-feedback fragment shader failed to compile: {fragmentLog}";
             }
 
-            program = createProgram();
+            program = Gl33.CreateProgram();
             if (program == 0)
             {
                 return "glCreateProgram returned 0";
             }
 
-            attachShader(program, shader);
-            linkProgram(program);
-            status = 0;
-            getProgramiv(program, GlLinkStatus, &status);
+            Gl33.AttachShader(program, vertexShader);
+            Gl33.AttachShader(program, fragmentShader);
+
+            IntPtr varyingNamePtr = Marshal.StringToHGlobalAnsi("oPos");
+            try
+            {
+                byte* varyingName = (byte*)varyingNamePtr;
+                Gl33.TransformFeedbackVaryings(program, 1, &varyingName, Gl33.GlInterleavedAttribs);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(varyingNamePtr);
+            }
+
+            Gl33.LinkProgram(program);
+            int status = 0;
+            Gl33.GetProgramiv(program, Gl33.GlLinkStatus, &status);
             if (status == 0)
             {
-                string log = ReadProgramLog(getProgramInfoLog, getProgramiv, program);
+                string log = ReadProgramLog(program);
                 return string.IsNullOrWhiteSpace(log)
-                    ? "trivial compute program failed to link"
-                    : $"trivial compute program failed to link: {log}";
+                    ? "trivial transform-feedback program failed to link"
+                    : $"trivial transform-feedback program failed to link: {log}";
+            }
+
+            Gl33.GenVertexArrays(1, &vao);
+            Gl33.BindVertexArray(vao);
+            Gl33.GenBuffers(1, &inputBuffer);
+            Gl33.GenBuffers(1, &outputBuffer);
+
+            float* input = stackalloc float[4];
+            input[0] = 1f;
+            input[1] = 2f;
+            input[2] = 3f;
+            input[3] = 4f;
+
+            Gl33.BindBuffer(Gl33.GlArrayBuffer, inputBuffer);
+            Gl33.BufferData(Gl33.GlArrayBuffer, 16, input, Gl33.GlStaticDraw);
+            Gl33.EnableVertexAttribArray(0);
+            Gl33.VertexAttribPointer(0, 4, Gl33.GlFloat, 0, 0, null);
+
+            Gl33.BindBuffer(Gl33.GlArrayBuffer, outputBuffer);
+            Gl33.BufferData(Gl33.GlArrayBuffer, 16, null, Gl33.GlDynamicDraw);
+
+            // Transform feedback buffer bindings live on the transform feedback object, so the
+            // object must be bound before BindBufferBase.
+            Gl33.GenTransformFeedbacks(1, &feedback);
+            Gl33.BindTransformFeedback(Gl33.GlTransformFeedback, feedback);
+            Gl33.BindBufferBase(Gl33.GlTransformFeedbackBuffer, 0, outputBuffer);
+            Gl33.UseProgram(program);
+
+            Gl33.Enable(Gl33.GlRasterizerDiscard);
+            Gl33.BeginTransformFeedback(Gl33.GlPoints);
+            Gl33.DrawArrays(Gl33.GlPoints, 0, 1);
+            Gl33.EndTransformFeedback();
+            Gl33.Disable(Gl33.GlRasterizerDiscard);
+            Gl33.UseProgram(0);
+
+            float* result = stackalloc float[4];
+            result[0] = result[1] = result[2] = result[3] = 0f;
+            Gl33.BindBuffer(Gl33.GlArrayBuffer, outputBuffer);
+            Gl33.GetBufferSubData(Gl33.GlArrayBuffer, 0, 16, result);
+
+            uint error = Gl33.GetError();
+            if (error != Gl33.GlNoError)
+            {
+                return $"transform feedback capture raised GL error 0x{error:X}";
+            }
+
+            const float tolerance = 1e-4f;
+            if (MathF.Abs(result[0] - 2f) > tolerance ||
+                MathF.Abs(result[1] - 4f) > tolerance ||
+                MathF.Abs(result[2] - 6f) > tolerance ||
+                MathF.Abs(result[3] - 8f) > tolerance)
+            {
+                return "transform feedback capture round-trip produced unexpected values";
             }
 
             return null;
         }
         finally
         {
+            Gl33.UseProgram(0);
+            Gl33.Disable(Gl33.GlRasterizerDiscard);
+            Gl33.BindBuffer(Gl33.GlArrayBuffer, 0);
+            Gl33.BindBufferBase(Gl33.GlTransformFeedbackBuffer, 0, 0);
+            Gl33.BindTransformFeedback(Gl33.GlTransformFeedback, 0);
+            Gl33.BindVertexArray(0);
+
+            if (feedback != 0)
+            {
+                Gl33.DeleteTransformFeedbacks(1, &feedback);
+            }
+
+            if (inputBuffer != 0)
+            {
+                Gl33.DeleteBuffers(1, &inputBuffer);
+            }
+
+            if (outputBuffer != 0)
+            {
+                Gl33.DeleteBuffers(1, &outputBuffer);
+            }
+
+            if (vao != 0)
+            {
+                Gl33.DeleteVertexArrays(1, &vao);
+            }
+
             if (program != 0)
             {
-                deleteProgram(program);
+                Gl33.DeleteProgram(program);
             }
 
-            if (shader != 0)
+            if (vertexShader != 0)
             {
-                deleteShader(shader);
+                Gl33.DeleteShader(vertexShader);
             }
 
+            if (fragmentShader != 0)
+            {
+                Gl33.DeleteShader(fragmentShader);
+            }
+
+            DrainErrors();
+        }
+    }
+
+    private static uint CompileShader(uint type, string source, out string log)
+    {
+        log = "";
+        IntPtr sourcePtr = Marshal.StringToHGlobalAnsi(source);
+        uint shader = Gl33.CreateShader(type);
+        if (shader == 0)
+        {
+            log = "glCreateShader returned 0";
+            Marshal.FreeHGlobal(sourcePtr);
+            return 0;
+        }
+
+        try
+        {
+            byte* text = (byte*)sourcePtr;
+            Gl33.ShaderSource(shader, 1, &text, null);
+            Gl33.CompileShader(shader);
+            int status = 0;
+            Gl33.GetShaderiv(shader, Gl33.GlCompileStatus, &status);
+            if (status == 0)
+            {
+                log = ReadShaderLog(shader);
+                Gl33.DeleteShader(shader);
+                return 0;
+            }
+
+            return shader;
+        }
+        finally
+        {
             Marshal.FreeHGlobal(sourcePtr);
         }
     }
 
-    private static unsafe string ReadShaderLog(GlGetShaderInfoLog? getLog, GlGetShaderiv getIv, uint shader)
+    private static string ReadShaderLog(uint shader)
     {
-        if (getLog is null)
-        {
-            return "";
-        }
-
         int length = 0;
-        getIv(shader, GlInfoLogLength, &length);
+        Gl33.GetShaderiv(shader, Gl33.GlInfoLogLength, &length);
         if (length <= 1)
         {
             return "";
@@ -261,21 +360,16 @@ public sealed unsafe class GpuCapabilities
         byte[] buffer = new byte[Math.Min(length, 4096)];
         fixed (byte* pointer = buffer)
         {
-            getLog(shader, buffer.Length, &length, pointer);
+            Gl33.GetShaderInfoLog(shader, buffer.Length, &length, pointer);
         }
 
         return System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Clamp(length - 1, 0, buffer.Length)).Trim();
     }
 
-    private static unsafe string ReadProgramLog(GlGetProgramInfoLog? getLog, GlGetProgramiv getIv, uint program)
+    private static string ReadProgramLog(uint program)
     {
-        if (getLog is null)
-        {
-            return "";
-        }
-
         int length = 0;
-        getIv(program, GlInfoLogLength, &length);
+        Gl33.GetProgramiv(program, Gl33.GlInfoLogLength, &length);
         if (length <= 1)
         {
             return "";
@@ -284,76 +378,26 @@ public sealed unsafe class GpuCapabilities
         byte[] buffer = new byte[Math.Min(length, 4096)];
         fixed (byte* pointer = buffer)
         {
-            getLog(program, buffer.Length, &length, pointer);
+            Gl33.GetProgramInfoLog(program, buffer.Length, &length, pointer);
         }
 
         return System.Text.Encoding.ASCII.GetString(buffer, 0, Math.Clamp(length - 1, 0, buffer.Length)).Trim();
     }
 
-    private static unsafe void ReadLimits(GpuCapabilities capabilities)
+    private static void DrainErrors()
     {
-        GlGetIntegerv? getIntegerv = GetProc<GlGetIntegerv>("glGetIntegerv");
-        if (getIntegerv is null)
+        for (int i = 0; i < 32; i++)
         {
-            return;
-        }
-
-        int value = 0;
-        getIntegerv(GlMaxComputeWorkGroupInvocations, &value);
-        capabilities.MaxComputeWorkGroupInvocations = value;
-        value = 0;
-        getIntegerv(GlMaxShaderStorageBufferBindings, &value);
-        capabilities.MaxShaderStorageBufferBindings = value;
-        value = 0;
-        getIntegerv(GlMaxShaderStorageBlockSize, &value);
-        capabilities.MaxShaderStorageBlockSize = value;
-
-        GlGetIntegeriV? getIntegeriV = GetProc<GlGetIntegeriV>("glGetIntegeri_v");
-        if (getIntegeriV is null)
-        {
-            return;
-        }
-
-        int[] sizes = new int[3];
-        int[] counts = new int[3];
-        for (uint axis = 0; axis < 3; axis++)
-        {
-            fixed (int* pointer = sizes)
+            if (Gl33.GetError() == Gl33.GlNoError)
             {
-                getIntegeriV(GlMaxComputeWorkGroupSize, axis, pointer + axis);
+                return;
             }
-
-            fixed (int* pointer = counts)
-            {
-                getIntegeriV(GlMaxComputeWorkGroupCount, axis, pointer + axis);
-            }
-        }
-
-        capabilities.MaxComputeWorkGroupSizeX = sizes[0];
-        capabilities.MaxComputeWorkGroupSizeY = sizes[1];
-        capabilities.MaxComputeWorkGroupSizeZ = sizes[2];
-        capabilities.MaxComputeWorkGroupCountX = counts[0];
-        capabilities.MaxComputeWorkGroupCountY = counts[1];
-        capabilities.MaxComputeWorkGroupCountZ = counts[2];
-    }
-
-    private static unsafe T? GetProc<T>(string name) where T : Delegate
-    {
-        IntPtr namePtr = Marshal.StringToHGlobalAnsi(name);
-        try
-        {
-            void* pointer = Rlgl.GetProcAddress((sbyte*)namePtr);
-            return pointer is null ? null : Marshal.GetDelegateForFunctionPointer<T>((nint)pointer);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(namePtr);
         }
     }
 
-    private static unsafe string ReadString(GlGetString getString, uint name)
+    private static string ReadString(uint name)
     {
-        byte* pointer = getString(name);
+        byte* pointer = Gl33.GetString(name);
         return pointer is null ? "" : Marshal.PtrToStringAnsi((nint)pointer) ?? "";
     }
 
@@ -394,49 +438,4 @@ public sealed unsafe class GpuCapabilities
         return start != index &&
                int.TryParse(version.AsSpan(start, index - start), NumberStyles.Integer, CultureInfo.InvariantCulture, out minor);
     }
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate byte* GlGetString(uint name);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlGetIntegerv(uint name, int* data);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlGetIntegeriV(uint name, uint index, int* data);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate uint GlCreateShader(uint type);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlShaderSource(uint shader, int count, byte** strings, int* length);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlCompileShader(uint shader);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlGetShaderiv(uint shader, uint name, int* parameters);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlGetShaderInfoLog(uint shader, int bufferSize, int* length, byte* infoLog);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlDeleteShader(uint shader);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate uint GlCreateProgram();
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlAttachShader(uint program, uint shader);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlLinkProgram(uint program);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlGetProgramiv(uint program, uint name, int* parameters);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlGetProgramInfoLog(uint program, int bufferSize, int* length, byte* infoLog);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void GlDeleteProgram(uint program);
 }
