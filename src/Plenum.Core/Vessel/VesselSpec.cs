@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json.Serialization;
 
 namespace Plenum.Core.Vessel;
 
@@ -66,8 +67,10 @@ public sealed record VesselSpec
         return new VesselEnvelope(new System.Numerics.Vector3(0f, centerY, 0f), innerRadius, true, floorY);
     }
 
+    [JsonIgnore]
     public float FloorY => Type == VesselType.DomeWithBase ? -Radius * FloorOffsetRatio : -Radius;
 
+    [JsonIgnore]
     public float BaseTopRadius => Type == VesselType.DomeWithBase
         ? MathF.Sqrt(MathF.Max(0f, Radius * Radius - FloorY * FloorY)) + Radius * BaseMargin
         : 0f;
