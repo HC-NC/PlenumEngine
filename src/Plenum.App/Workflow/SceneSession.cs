@@ -18,6 +18,7 @@ public sealed class SceneSession : IDisposable
     private SceneSession(
         string displayName,
         VesselSpec vessel,
+        SimulationPreset preset,
         SimulationConfig baseConfig,
         RenderScene? renderScene,
         SceneManifest? manifest,
@@ -28,6 +29,7 @@ public sealed class SceneSession : IDisposable
     {
         DisplayName = displayName;
         Vessel = vessel;
+        Preset = preset;
         BaseConfig = baseConfig;
         RenderScene = renderScene;
         Manifest = manifest;
@@ -40,6 +42,8 @@ public sealed class SceneSession : IDisposable
     public string DisplayName { get; }
 
     public VesselSpec Vessel { get; }
+
+    public SimulationPreset Preset { get; }
 
     /// <summary>Preset/package simulation config before app-level tuning overrides.</summary>
     public SimulationConfig BaseConfig { get; }
@@ -89,10 +93,73 @@ public sealed class SceneSession : IDisposable
         return new SceneSession(
             "Plenum",
             vessel,
+            preset,
             config,
             null,
             null,
             null,
+            false,
+            null,
+            null);
+    }
+
+    public static SceneSession CreateRaw(
+        string displayName,
+        VesselSpec vessel,
+        SimulationPreset preset,
+        SimulationConfig baseConfig,
+        RenderScene renderScene,
+        SceneManifest manifest,
+        string modelPath,
+        string fileName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        ArgumentNullException.ThrowIfNull(vessel);
+        ArgumentNullException.ThrowIfNull(preset);
+        ArgumentNullException.ThrowIfNull(baseConfig);
+        ArgumentNullException.ThrowIfNull(renderScene);
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+
+        return new SceneSession(
+            displayName,
+            vessel,
+            preset,
+            baseConfig,
+            renderScene,
+            manifest,
+            null,
+            true,
+            modelPath,
+            fileName);
+    }
+
+    public static SceneSession CreatePackage(
+        string displayName,
+        VesselSpec vessel,
+        SimulationPreset preset,
+        SimulationConfig baseConfig,
+        RenderScene renderScene,
+        SceneManifest manifest,
+        ScenePackage package)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        ArgumentNullException.ThrowIfNull(vessel);
+        ArgumentNullException.ThrowIfNull(preset);
+        ArgumentNullException.ThrowIfNull(baseConfig);
+        ArgumentNullException.ThrowIfNull(renderScene);
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(package);
+
+        return new SceneSession(
+            displayName,
+            vessel,
+            preset,
+            baseConfig,
+            renderScene,
+            manifest,
+            package,
             false,
             null,
             null);
