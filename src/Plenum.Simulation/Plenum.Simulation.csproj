@@ -2,4 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Plenum.Core\Plenum.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Plenum.Tests" />
+  </ItemGroup>
 </Project>

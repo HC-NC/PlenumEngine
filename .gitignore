@@ -424,3 +424,9 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Plenum local assets (downloaded/external models) are never committed.
+# Project-owned assets live in assets/ and remain tracked, including .obj models
+# (the Visual Studio section above ignores *.obj for C/C++ object files).
+local_assets/
+!assets/**/*.obj
