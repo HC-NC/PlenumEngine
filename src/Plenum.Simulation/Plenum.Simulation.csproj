@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Plenum.Core\Plenum.Core.csproj" />
+  </ItemGroup>
+</Project>

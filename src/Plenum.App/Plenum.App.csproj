@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Plenum.Core\Plenum.Core.csproj" />
+    <ProjectReference Include="..\Plenum.Simulation\Plenum.Simulation.csproj" />
+    <ProjectReference Include="..\Plenum.Render\Plenum.Render.csproj" />
+  </ItemGroup>
+</Project>
